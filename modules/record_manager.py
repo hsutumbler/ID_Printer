@@ -25,25 +25,48 @@ class RecordManager:
         today_str = datetime.datetime.now().strftime("%Y%m%d")
         return os.path.join(self.record_dir, f"record_{today_str}.csv")
 
+    # 記錄檔欄位（新欄位一律加在最後，維持與舊記錄檔相容）
+    HEADER = ["時間戳記", "病歷號", "身分證字號", "姓名", "出生年月日", "列印張數", "操作類型", "備註", "健保卡號",
+              "性別", "單號", "採檢管"]
+
+    def _upgrade_header_if_needed(self, filepath):
+        """舊版記錄檔缺少新欄位時，補上欄位標頭（舊資料的新欄位留空）"""
+        with open(filepath, 'r', newline='', encoding='utf-8-sig') as f:
+            rows = list(csv.reader(f))
+        if not rows or rows[0] == self.HEADER:
+            return
+        old_header = rows[0]
+        if old_header != self.HEADER[:len(old_header)]:
+            logger.warning(f"記錄檔欄位與預期不同，不自動調整: {filepath}")
+            return
+        with open(filepath, 'w', newline='', encoding='utf-8-sig') as f:
+            writer = csv.writer(f)
+            writer.writerow(self.HEADER)
+            writer.writerows(rows[1:])
+        logger.info(f"記錄檔已加入新欄位: {filepath}")
+
     def log_operation(self, patient_data, operation_time, print_count=0, operation_type="讀取"):
         """
         記錄操作，包括病人資料、時間和列印張數。
-        patient_data 應包含 'chart_no', 'id', 'name', 'dob', 'note', 'card_no'。
+        patient_data 應包含 'chart_no', 'id', 'name', 'dob', 'note', 'card_no'，
+        列印時另含 'sex', 'order_no'（單號）, 'tube'（採檢管）。
         """
         filepath = self._get_record_filepath()
-        header = ["時間戳記", "病歷號", "身分證字號", "姓名", "出生年月日", "列印張數", "操作類型", "備註", "健保卡號"]
         
         try:
             # 檢查檔案是否存在且有內容
             file_exists = os.path.exists(filepath)
             file_empty = not file_exists or os.path.getsize(filepath) == 0
             
+            if not file_empty:
+                self._upgrade_header_if_needed(filepath)
+            
             with open(filepath, 'a', newline='', encoding='utf-8-sig') as f:  # 使用 utf-8-sig 以支援 Excel
                 writer = csv.writer(f)
                 
                 # 如果檔案不存在或為空，寫入標頭
                 if file_empty:
-                    writer.writerow(header)
+                    writer.writerow(self.HEADER)
                     logger.info(f"建立新記錄檔: {filepath}")
                 
                 # 寫入記錄
@@ -56,7 +79,10 @@ class RecordManager:
                     print_count,
                     operation_type,
                     patient_data.get("note", ""),  # 備註
-                    patient_data.get("card_no", "")  # 健保卡號後四碼
+                    patient_data.get("card_no", ""),  # 健保卡號後四碼
+                    patient_data.get("sex", ""),  # 性別
+                    patient_data.get("order_no", ""),  # 單號
+                    patient_data.get("tube", "")  # 採檢管
                 ]
                 writer.writerow(row)
             
