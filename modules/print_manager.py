@@ -132,16 +132,16 @@ class PrintManager:
         
         # 嘗試註冊中文字體 (如果有的話)
         self.font_registered = False
+        self.pdf_bold_font = 'ChineseFont'  # 找不到粗體時使用一般字型
         if REPORTLAB_AVAILABLE:
             self._try_register_chinese_font()
         
         # ZPL 圖形模式設定
         self.zpl_chinese_font_path = None
         self.zpl_chinese_font_size = 22  # 點數，與 ZPL 字型大小對應
-        self.zpl_fixed_graphics = {}  # 儲存固定文字的預定義圖形
+        self.zpl_bold_font_path = None  # 姓名列使用的粗體字型
         if IMAGE_AVAILABLE:
             self._load_chinese_font_for_zpl()
-            self._generate_fixed_graphics()  # 生成固定文字的預定義圖形
         
         # 預先載入條碼類別，確保 PyInstaller 打包時包含必要的模組
         if BARCODE_AVAILABLE and self.use_barcode:
@@ -156,7 +156,7 @@ class PrintManager:
         logger.info(f"列印管理模組初始化完成 - 標籤尺寸: {label_width_mm}x{label_height_mm}mm, 列印模式: {self.print_mode}")
 
     def _try_register_chinese_font(self):
-        """註冊微軟正黑體供 PDF 模式使用（統一使用微軟正黑體）"""
+        """註冊微軟正黑體供 PDF 模式使用（一般字型 ChineseFont、粗體 ChineseFontBold）"""
         try:
             # 優先使用標準微軟正黑體，如果找不到則嘗試粗體版本
             font_paths = [
@@ -170,38 +170,43 @@ class PrintManager:
                         pdfmetrics.registerFont(TTFont('ChineseFont', font_path))
                         self.font_registered = True
                         logger.info(f"成功註冊字型: {font_path} (微軟正黑體)")
-                        return
+                        break
                     except Exception as e:
                         logger.debug(f"無法註冊字型 {font_path}: {e}")
                         continue
             
             # 跨平台備用方案（如果 Windows 上找不到）
-            if platform.system() == "Darwin":  # macOS
-                mac_fonts = ["/System/Library/Fonts/PingFang.ttc"]
-                for font_path in mac_fonts:
+            if not self.font_registered:
+                if platform.system() == "Darwin":  # macOS
+                    fallback_fonts = ["/System/Library/Fonts/PingFang.ttc"]
+                elif platform.system() == "Linux":
+                    fallback_fonts = ["/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"]
+                else:
+                    fallback_fonts = []
+                for font_path in fallback_fonts:
                     if os.path.exists(font_path):
                         try:
                             pdfmetrics.registerFont(TTFont('ChineseFont', font_path))
                             self.font_registered = True
-                            logger.info(f"成功註冊字型: {font_path} (macOS 備用)")
-                            return
-                        except:
-                            continue
-            elif platform.system() == "Linux":
-                linux_fonts = ["/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"]
-                for font_path in linux_fonts:
-                    if os.path.exists(font_path):
-                        try:
-                            pdfmetrics.registerFont(TTFont('ChineseFont', font_path))
-                            self.font_registered = True
-                            logger.info(f"成功註冊字型: {font_path} (Linux 備用)")
-                            return
-                        except:
+                            logger.info(f"成功註冊字型: {font_path} (備用)")
+                            break
+                        except Exception:
                             continue
             
             if not self.font_registered:
                 logger.warning("未找到微軟正黑體字型，PDF 模式將使用預設字體")
                 logger.warning("請確認系統中已安裝微軟正黑體 (msjh.ttc 或 msjhbd.ttc)")
+                return
+            
+            # 粗體字型（姓名列使用），找不到時使用一般字型
+            bold_path = "C:/Windows/Fonts/msjhbd.ttc"
+            if os.path.exists(bold_path):
+                try:
+                    pdfmetrics.registerFont(TTFont('ChineseFontBold', bold_path))
+                    self.pdf_bold_font = 'ChineseFontBold'
+                    logger.info(f"成功註冊粗體字型: {bold_path}")
+                except Exception as e:
+                    logger.debug(f"無法註冊粗體字型 {bold_path}: {e}")
                 
         except Exception as e:
             logger.warning(f"註冊微軟正黑體失敗: {e}")
@@ -219,122 +224,83 @@ class PrintManager:
                 if os.path.exists(font_path):
                     try:
                         # 測試是否可以載入字型
-                        test_font = ImageFont.truetype(font_path, self.zpl_chinese_font_size)
+                        ImageFont.truetype(font_path, self.zpl_chinese_font_size)
                         self.zpl_chinese_font_path = font_path
                         logger.info(f"ZPL 圖形模式使用字型: {font_path} (微軟正黑體)")
-                        return
+                        break
                     except Exception as e:
                         logger.debug(f"無法載入字型 {font_path}: {e}")
                         continue
             
-            logger.error("未找到微軟正黑體字型，ZPL 圖形模式可能無法正確顯示文字")
-            logger.error("請確認系統中已安裝微軟正黑體 (msjh.ttc 或 msjhbd.ttc)")
+            if not self.zpl_chinese_font_path:
+                logger.error("未找到微軟正黑體字型，ZPL 圖形模式可能無法正確顯示文字")
+                logger.error("請確認系統中已安裝微軟正黑體 (msjh.ttc 或 msjhbd.ttc)")
+                return
+            
+            # 粗體字型（姓名列使用），找不到時使用一般字型
+            bold_path = "C:/Windows/Fonts/msjhbd.ttc"
+            if os.path.exists(bold_path):
+                try:
+                    ImageFont.truetype(bold_path, self.zpl_chinese_font_size)
+                    self.zpl_bold_font_path = bold_path
+                except Exception as e:
+                    logger.debug(f"無法載入粗體字型 {bold_path}: {e}")
                 
         except Exception as e:
             logger.error(f"載入微軟正黑體失敗: {e}")
             logger.error("ZPL 圖形模式可能無法正確顯示文字")
     
-    def _generate_fixed_graphics(self):
-        """生成固定文字的預定義圖形（使用微軟正黑體）"""
-        if not IMAGE_AVAILABLE or not self.zpl_chinese_font_path:
-            logger.warning("無法生成固定圖形：缺少 PIL 或微軟正黑體字型")
-            return
-        
-        try:
-            # 固定文字的列表（使用半形冒號）
-            fixed_texts = {
-                "CHART_NO": "病歷號:",
-                "ID": "身分證字號:",
-                "NAME": "姓名:",
-                "BIRTH": "生日:",
-                "TIME": "列印時間:",
-                "NOTE": "備註:"
-            }
-            
-            for key, text in fixed_texts.items():
-                zpl_graphic = self._text_to_zpl_graphic(text, f"ITEM_{key}")
-                if zpl_graphic:
-                    self.zpl_fixed_graphics[key] = zpl_graphic
-                    logger.debug(f"生成固定圖形: {key} = {text}")
-            
-            logger.info(f"成功生成 {len(self.zpl_fixed_graphics)} 個固定圖形")
-            
-        except Exception as e:
-            logger.error(f"生成固定圖形失敗: {e}")
+    def _zpl_font(self, size, bold=False):
+        """取得 ZPL 圖形模式使用的 PIL 字型"""
+        font_path = self.zpl_bold_font_path if (bold and self.zpl_bold_font_path) else self.zpl_chinese_font_path
+        return ImageFont.truetype(font_path, size)
     
-    def _text_to_zpl_graphic(self, text, item_name):
+    def _text_to_zpl_graphic(self, text, item_name, font_size=None, bold=False):
         """將文字轉換為 ZPL 圖形格式（~DGR 指令）
         
         Args:
             text: 要轉換的文字
-            item_name: ZPL 圖形項目名稱（如 ITEM_NAME）
+            item_name: ZPL 圖形名稱（最多 8 個英數字，例如 LBLNAME）
+            font_size: 字型大小（點數，預設為 self.zpl_chinese_font_size）
+            bold: 是否使用粗體
         
         Returns:
-            ZPL 圖形指令字串（包含 ~DGR 定義），如果失敗則返回 None
+            (ZPL ~DGR 定義指令, 圖形寬度點數)，如果失敗則返回 (None, 0)
         """
         if not IMAGE_AVAILABLE or not self.zpl_chinese_font_path:
-            return None
+            return None, 0
         
         try:
-            # 載入字型
-            font = ImageFont.truetype(self.zpl_chinese_font_path, self.zpl_chinese_font_size)
+            font = self._zpl_font(font_size or self.zpl_chinese_font_size, bold)
             
-            # 計算文字尺寸
-            # 使用較大的臨時圖片來測量文字大小（包含上升和下降部分）
-            temp_img = Image.new('RGB', (1000, 200), (255, 255, 255))
-            temp_draw = ImageDraw.Draw(temp_img)
-            bbox = temp_draw.textbbox((0, 0), text, font=font)
+            # 以字型的上升/下降高度計算圖形高度，讓同一字級的每行基線一致
+            ascent, descent = font.getmetrics()
+            bbox = font.getbbox(text)
+            text_width = bbox[2]
             
-            # 邊界框：left, top, right, bottom
-            # top 可能是負數（上升部分，如大寫字母），bottom 是正數
-            text_left = bbox[0]
-            text_top = bbox[1]  # 可能是負數
-            text_right = bbox[2]
-            text_bottom = bbox[3]
-            
-            text_width = text_right - text_left
-            text_height = text_bottom - text_top
-            
-            # 增加邊距（從4增加到6，避免邊緣裁切）
-            padding = 6
+            padding = 2
             img_width = text_width + padding * 2
-            # 圖形高度需要包含完整的文字高度（包括上升和下降部分）
-            img_height = text_height + padding * 2
+            img_height = ascent + descent
             
-            # 建立 1-bit 黑白圖片
-            img = Image.new('1', (img_width, img_height), 1)  # 1 = 白色
+            # 建立 1-bit 黑白圖片（1 = 白色）並繪製文字（0 = 黑色）
+            img = Image.new('1', (img_width, img_height), 1)
             draw = ImageDraw.Draw(img)
+            draw.text((padding, 0), text, font=font, fill=0)
             
-            # 計算文字繪製的 Y 座標
-            # 因為 text_top 可能是負數，需要調整 Y 座標
-            # 將文字向上移動 |text_top| 的距離，再加上 padding
-            # 這樣可以確保文字完整顯示，不會被裁切
-            text_y = padding - text_top  # 這樣可以確保文字完整顯示
-            
-            # 繪製文字（0 = 黑色）
-            draw.text((padding, text_y), text, font=font, fill=0)
-            
-            # 轉換為 ZPL HEX 格式
-            # ZPL 使用 ASCII 85 編碼或壓縮的 HEX
-            # 這裡使用壓縮的 HEX（ZPL 標準格式）
             hex_data = self._image_to_zpl_hex(img)
-            
             if not hex_data:
-                return None
+                return None, 0
             
-            # 計算總位元組數和每行列數
             bytes_per_row = (img_width + 7) // 8  # 每行需要幾個位元組（8位=1位元組）
             total_bytes = bytes_per_row * img_height
             
-            # 生成 ~DGR 指令
-            # 格式：~DGR:名稱,總位元組數,每行列數,壓縮的HEX資料
-            zpl_command = f"~DGR:{item_name},{total_bytes:05d},{bytes_per_row:03d},{hex_data}"
-            
-            return zpl_command
+            # 格式：~DGR:名稱.GRF,總位元組數,每行位元組數,HEX資料
+            zpl_command = f"~DGR:{item_name}.GRF,{total_bytes:05d},{bytes_per_row:03d},{hex_data}"
+            return zpl_command, img_width
             
         except Exception as e:
             logger.error(f"將文字轉換為 ZPL 圖形失敗: {text}, 錯誤: {e}")
-            return None
+            return None, 0
     
     def _image_to_zpl_hex(self, img):
         """將 PIL 圖片轉換為 ZPL HEX 格式
@@ -387,70 +353,44 @@ class PrintManager:
             logger.error(traceback.format_exc())
             return None
 
-    def generate_barcode(self, patient_id):
-        """生成條碼圖片"""
-        if not BARCODE_AVAILABLE or not self.use_barcode:
-            logger.debug("條碼功能不可用或已禁用")
-            return None
-            
-        try:
-            # 移除非數字和字母的字符
-            clean_id = ''.join(c for c in patient_id if c.isalnum())
-            if not clean_id:
-                logger.warning(f"無效的身分證字號，無法生成條碼: {patient_id}")
-                return None
-            
-            logger.debug(f"開始生成條碼: {clean_id}, 類型: {self.barcode_type}")
-            
-            # 創建條碼
-            barcode_class = barcode.get_barcode_class(self.barcode_type)
-            if barcode_class is None:
-                logger.error(f"無法找到條碼類型: {self.barcode_type}")
-                return None
-            
-            # 使用 ImageWriter 生成條碼
-            # 注意：在打包環境中，可能需要確保所有依賴都正確載入
-            writer = ImageWriter()
-            barcode_instance = barcode_class(clean_id, writer=writer)
-            
-            # 生成條碼圖片到內存
-            buffer = io.BytesIO()
-            barcode_instance.write(buffer)
-            
-            # 檢查緩衝區是否有資料
-            if buffer.tell() == 0:
-                logger.error("條碼緩衝區為空，生成失敗")
-                return None
-            
-            # 將緩衝區轉換為圖片對象
-            buffer.seek(0)
-            barcode_image = Image.open(buffer)
-            
-            # 轉換為 RGB 模式（確保與 ReportLab 相容）
-            if barcode_image.mode != 'RGB':
-                barcode_image = barcode_image.convert('RGB')
-            
-            logger.debug(f"條碼生成成功: {clean_id}, 尺寸: {barcode_image.size}")
-            return barcode_image
+    def _build_label_content(self, patient_data):
+        """整理標籤上各行要顯示的文字
         
-        except ImportError as e:
-            logger.error(f"條碼模組匯入失敗: {e}")
-            logger.error("這可能是打包後的問題，請檢查 PyInstaller 隱藏匯入設定")
-            logger.error(f"請確認 ID_Printer.spec 中包含所有必要的 barcode 子模組")
-            import traceback
-            logger.error(traceback.format_exc())
-            return None
-        except AttributeError as e:
-            logger.error(f"條碼模組屬性錯誤: {e}")
-            logger.error("可能是動態載入的模組在打包後無法正確載入")
-            import traceback
-            logger.error(traceback.format_exc())
-            return None
-        except Exception as e:
-            logger.error(f"生成條碼失敗: {e}")
-            import traceback
-            logger.error(traceback.format_exc())
-            return None
+        排版（由上而下）：
+            條碼（單號）
+            單號
+            姓名  性別  病歷號（放大粗體）
+            身分證字號  生日
+            採檢管（有備註時接在後面）
+            列印時間
+        """
+        def clean(value):
+            value = (value or '').strip()
+            return '' if value == 'N/A' else value
+        
+        order_no = clean(patient_data.get('order_no'))
+        chart_no = clean(patient_data.get('chart_no'))
+        patient_id = clean(patient_data.get('id'))
+        
+        # 條碼值：使用單號；舊記錄沒有單號時，改用病歷號或身分證字號
+        barcode_value = order_no or chart_no or patient_id
+        
+        # 生日以 069-04-03 格式顯示
+        dob = clean(patient_data.get('dob')).replace('/', '-')
+        
+        name_parts = [clean(patient_data.get('name')), clean(patient_data.get('sex')), chart_no]
+        tube_parts = [clean(patient_data.get('tube')), clean(patient_data.get('note'))]
+        
+        print_time = datetime.datetime.now().strftime("%Y/%m/%d %H:%M")
+        
+        return {
+            'barcode_value': barcode_value,
+            'order_text': order_no,
+            'name_line': "   ".join(p for p in name_parts if p),
+            'id_line': "    ".join(p for p in [patient_id, dob] if p),
+            'tube_line': "  ".join(p for p in tube_parts if p),
+            'time_line': f"列印時間：{print_time}",
+        }
 
     def _generate_label_pdf(self, patient_data, filename):
         """生成標籤 PDF (5cm x 3.5cm)"""
@@ -458,123 +398,59 @@ class PrintManager:
             raise PrintManagerError("ReportLab 未安裝，無法生成 PDF")
             
         try:
+            from reportlab.graphics.barcode.code128 import Code128
+            
             logger.info(f"開始生成 PDF 標籤: {filename}")
             c = canvas.Canvas(filename, pagesize=(self.label_width, self.label_height))
+            content = self._build_label_content(patient_data)
             
-            # 獲取當前列印時間
-            print_time = datetime.datetime.now().strftime("%Y/%m/%d %H:%M")
+            regular_font = 'ChineseFont' if self.font_registered else 'Helvetica'
+            bold_font = self.pdf_bold_font if self.font_registered else 'Helvetica-Bold'
             
-            # 調整字體大小和排版以適應小標籤 (5cm x 3.5cm)
-            font_size = 8  # 縮小字體以適應小標籤
-            line_height = 4 * mm  # 縮小行距
-            start_x = 2 * mm  # 縮小左邊距
-            start_y = self.label_height - 4 * mm  # 縮小上邊距
+            margin_x = 2 * mm
+            usable_width = self.label_width - 2 * margin_x
             
-            # 設定字體
-            if self.font_registered:
-                c.setFont('ChineseFont', font_size)
-            else:
-                c.setFont('Helvetica', font_size)
-
-            # 標籤內容 - 按照要求的排版
-            y_pos = start_y
+            def fit_font_size(text, font_name, size, min_size=6):
+                """字太長時自動縮小字級，確保不超出標籤寬度"""
+                while size > min_size and pdfmetrics.stringWidth(text, font_name, size) > usable_width:
+                    size -= 0.5
+                return size
             
-            # 獲取病歷號和身分證字號
-            chart_no = patient_data.get('chart_no', '').strip()
-            patient_id = patient_data.get('id', 'N/A')
-            
-            # 生成條碼（優先使用病歷號，如果沒有病歷號則使用身分證字號）
-            # 確保病歷號不為空且不是 'N/A'，才使用病歷號
-            if chart_no and chart_no != 'N/A':
-                barcode_value = chart_no
-            else:
-                barcode_value = patient_id if patient_id and patient_id != 'N/A' else 'N/A'
-            if self.use_barcode and BARCODE_AVAILABLE:
-                logger.info(f"開始生成條碼: barcode_value={barcode_value}, BARCODE_AVAILABLE={BARCODE_AVAILABLE}, use_barcode={self.use_barcode}")
-                barcode_image = self.generate_barcode(barcode_value)
-                
-                if barcode_image:
-                    try:
-                        # 改用 ReportLab 的 ImageReader 直接從內存讀取，避免打包環境中臨時檔案路徑問題
-                        from reportlab.lib.utils import ImageReader
-                        
-                        # 將 PIL Image 轉換為 ReportLab 可用的格式
-                        # 先將圖片儲存到 BytesIO，然後用 ImageReader 讀取
-                        img_buffer = io.BytesIO()
-                        barcode_image.save(img_buffer, format='PNG')
-                        img_buffer.seek(0)
-                        
-                        # 使用 ImageReader 從內存讀取圖片（避免臨時檔案問題）
-                        img_reader = ImageReader(img_buffer)
-                        
-                        # 計算條碼尺寸和位置
-                        barcode_width = self.label_width - 4 * mm  # 留出左右邊距
-                        barcode_height = 10 * mm  # 條碼高度
-                        
-                        # 修正：條碼從標籤頂部開始繪製
-                        # ReportLab 座標系統：Y 座標是圖片的左下角
-                        # 如果要讓條碼貼齊標籤頂部，Y 座標應該是標籤高度減去條碼高度，再減去頂部邊距
-                        barcode_y = self.label_height - barcode_height - 2 * mm  # 頂部留2mm邊距
-                        
-                        # 在 PDF 中插入條碼圖片（直接從內存讀取，避免臨時檔案問題）
-                        logger.info(f"插入條碼: 位置=({start_x}, {barcode_y}), 尺寸=({barcode_width}, {barcode_height}), 圖片尺寸={barcode_image.size}")
-                        c.drawImage(img_reader, start_x, barcode_y, width=barcode_width, height=barcode_height)
-                        logger.info("條碼圖片已成功插入 PDF（使用內存圖片，避免臨時檔案問題）")
-                        
-                        # 移動到條碼下方（條碼本身帶一行文字，再加上一行間距）
-                        y_pos = barcode_y - font_size - 2.5 * mm
-                        
-                    except Exception as e:
-                        logger.error(f"處理條碼圖片失敗: {e}")
-                        import traceback
-                        logger.error(traceback.format_exc())
-                        # 即使條碼失敗，也繼續生成 PDF
+            def draw_line(text, baseline_from_top, font_name, size, center=False):
+                if not text:
+                    return
+                size = fit_font_size(text, font_name, size)
+                c.setFont(font_name, size)
+                y = self.label_height - baseline_from_top
+                if center:
+                    c.drawCentredString(self.label_width / 2, y, text)
                 else:
-                    logger.warning("條碼生成返回 None，跳過條碼顯示")
-                    # 診斷條碼生成失敗的原因
-                    if not BARCODE_AVAILABLE:
-                        logger.error("條碼模組不可用（可能在打包後環境中無法載入）")
-                    elif not self.use_barcode:
-                        logger.debug("條碼功能已在配置中禁用")
-                    else:
-                        logger.error("條碼生成失敗，但未拋出異常（可能是模組載入問題，請檢查 PyInstaller 隱藏導入設定）")
+                    c.drawString(margin_x, y, text)
             
-            # 設定統一的行距
-            uniform_spacing = line_height + 0.5 * mm
+            # 1. 條碼（Code128，置中）
+            barcode_top = 1.5 * mm
+            barcode_height = 8 * mm
+            barcode_value = content['barcode_value']
+            if self.use_barcode and barcode_value:
+                bar_width = 0.25 * mm
+                barcode_obj = Code128(barcode_value, barWidth=bar_width, barHeight=barcode_height, quiet=False)
+                if barcode_obj.width > usable_width:
+                    bar_width = bar_width * usable_width / barcode_obj.width
+                    barcode_obj = Code128(barcode_value, barWidth=bar_width, barHeight=barcode_height, quiet=False)
+                barcode_x = (self.label_width - barcode_obj.width) / 2
+                barcode_y = self.label_height - barcode_top - barcode_height
+                barcode_obj.drawOn(c, barcode_x, barcode_y)
             
-            # 病歷號和身分證字號同行
-            c.setFont('ChineseFont' if self.font_registered else 'Helvetica', font_size)
-            if chart_no:
-                chart_and_id = f"病歷號：{chart_no}   {patient_id}"
-            else:
-                chart_and_id = f"病歷號：   {patient_id}"
-            c.drawString(start_x, y_pos, chart_and_id)
-            y_pos -= uniform_spacing
-            
-            # 姓名與生日同行
-            c.setFont('ChineseFont' if self.font_registered else 'Helvetica', font_size)
-            name_and_dob = f"姓名：{patient_data.get('name', 'N/A')}    {patient_data.get('dob', 'N/A')}"
-            c.drawString(start_x, y_pos, name_and_dob)
-            y_pos -= uniform_spacing
-            
-            # 列印時間（格式：YYYY/MM/DD   HH:MM）
-            c.setFont('ChineseFont' if self.font_registered else 'Helvetica', font_size)
-            # 將時間格式改為日期和時間分開顯示
-            time_parts = print_time.split(' ')
-            if len(time_parts) == 2:
-                date_part, time_part = time_parts
-                time_display = f"列印時間：{date_part}   {time_part}"
-            else:
-                time_display = f"列印時間：{print_time}"
-            c.drawString(start_x, y_pos, time_display)
-            y_pos -= uniform_spacing
-            
-            # 備註 - 只在有內容時顯示
-            note = patient_data.get('note', '').strip()
-            if note:
-                c.setFont('ChineseFont' if self.font_registered else 'Helvetica', font_size)
-                c.drawString(start_x, y_pos, f"備註：{note}")
-                y_pos -= uniform_spacing
+            # 2. 單號文字（條碼下方置中）
+            draw_line(content['order_text'], 12.3 * mm, regular_font, 8, center=True)
+            # 3. 姓名 性別 病歷號（放大粗體）
+            draw_line(content['name_line'], 17.4 * mm, bold_font, 12)
+            # 4. 身分證字號 生日
+            draw_line(content['id_line'], 21.6 * mm, regular_font, 9)
+            # 5. 採檢管
+            draw_line(content['tube_line'], 25.6 * mm, regular_font, 9)
+            # 6. 列印時間
+            draw_line(content['time_line'], 29.6 * mm, regular_font, 9)
 
             c.showPage()
             c.save()
@@ -588,47 +464,20 @@ class PrintManager:
     def _generate_label_text(self, patient_data, filename):
         """生成文字標籤 (備用方案)"""
         try:
-            print_time = datetime.datetime.now().strftime("%Y/%m/%d %H:%M")
-            patient_id = patient_data.get('id', 'N/A')
-            chart_no = patient_data.get('chart_no', '').strip()
+            content = self._build_label_content(patient_data)
             
-            # 條碼值（優先使用病歷號，如果沒有病歷號則使用身分證字號）
-            # 確保病歷號不為空且不是 'N/A'，才使用病歷號
-            if chart_no and chart_no != 'N/A':
-                barcode_value = chart_no
-            else:
-                barcode_value = patient_id if patient_id and patient_id != 'N/A' else 'N/A'
+            lines = []
+            if self.use_barcode and content['barcode_value']:
+                lines.append(f"||||||||||||||||||||||||| (條碼-{content['barcode_value']})")
+            for key in ('order_text', 'name_line', 'id_line', 'tube_line', 'time_line'):
+                if content[key]:
+                    lines.append(content[key])
             
-            # 使用 ASCII 字符模擬條碼
-            barcode_ascii = "|||||||||||  ||||||||||||  ||||||" if self.use_barcode else ""
-            barcode_line = f"{barcode_ascii} (條碼-{barcode_value})\n" if self.use_barcode else ""
-            
-            # 病歷號和身分證字號同行
-            if chart_no:
-                chart_and_id_line = f"病歷號：{chart_no}   {patient_id}\n"
-            else:
-                chart_and_id_line = f"病歷號：   {patient_id}\n"
-            
-            # 列印時間（格式：YYYY/MM/DD   HH:MM）
-            time_parts = print_time.split(' ')
-            if len(time_parts) == 2:
-                date_part, time_part = time_parts
-                time_line = f"列印時間：{date_part}   {time_part}\n"
-            else:
-                time_line = f"列印時間：{print_time}\n"
-            
-            # 備註 - 只在有內容時顯示
-            note = patient_data.get('note', '').strip()
-            note_line = f"備註：{note}\n" if note else ""
-            
-            content = f"""
-==========================================
-{barcode_line}{chart_and_id_line}姓名：{patient_data.get('name', 'N/A')}    {patient_data.get('dob', 'N/A')}
-{time_line}{note_line}==========================================
-"""
+            separator = "=========================================="
+            text = "\n".join(["", separator] + lines + [separator, ""])
             
             with open(filename, 'w', encoding='utf-8') as f:
-                f.write(content)
+                f.write(text)
             
             logger.info(f"生成文字標籤: {filename}")
             return filename
@@ -638,244 +487,61 @@ class PrintManager:
             raise PrintManagerError(f"生成文字標籤失敗: {e}")
 
     def _generate_zpl_content(self, patient_data):
-        """生成 ZPL 內容 (不寫入檔案) - 統一使用圖形模式（固定圖形 + 動態圖形）"""
+        """生成 ZPL 內容 (不寫入檔案) - 文字統一轉成圖形，條碼使用 ZPL 內建 Code128"""
         try:
-            print_time = datetime.datetime.now().strftime("%Y/%m/%d %H:%M")
-            patient_id = patient_data.get('id', 'N/A')
-            patient_name = patient_data.get('name', 'N/A')
-            dob = patient_data.get('dob', 'N/A')
-            note = patient_data.get('note', '').strip()
-            chart_no = patient_data.get('chart_no', '').strip()
+            content = self._build_label_content(patient_data)
             
-            # 條碼值（優先使用病歷號，如果沒有病歷號則使用身分證字號）
-            # 確保病歷號不為空且不是 'N/A'，才使用病歷號
-            if chart_no and chart_no != 'N/A':
-                barcode_value = chart_no
-            else:
-                barcode_value = patient_id if patient_id and patient_id != 'N/A' else 'N/A'
+            # 標籤尺寸 (以點為單位，203 DPI，8 點/mm)：50mm = 394點, 35mm = 276點
+            label_width_dots = 394
+            margin_x = 16
+            usable_width = label_width_dots - 2 * margin_x
             
-            # ZPL 指令開始
             zpl_content = "^XA\n"  # 開始標籤格式
-            
-            # 設定標籤尺寸 (以點為單位，203 DPI)
-            # 50mm = 394點, 35mm = 276點
-            zpl_content += "^PW394\n"  # 設定標籤寬度
+            zpl_content += f"^PW{label_width_dots}\n"  # 設定標籤寬度
             zpl_content += "^LL276\n"  # 設定標籤長度
             
-            # ========== 統一圖形模式 ==========
-            # 1. 先定義固定文字的預定義圖形（在初始化時已生成）
-            for key, graphic_def in self.zpl_fixed_graphics.items():
-                zpl_content += graphic_def + "\n"
+            # 1. 條碼（Code128，不印下方文字，置中）
+            barcode_value = content['barcode_value']
+            if self.use_barcode and barcode_value:
+                # Code128 寬度估算：起始碼 + 每字元 + 檢查碼各 11 模組，結束碼 13 模組
+                modules = 11 * (len(barcode_value) + 2) + 13
+                module_width = 2 if modules * 2 <= usable_width else 1
+                barcode_x = max(0, (label_width_dots - modules * module_width) // 2)
+                zpl_content += f"^FO{barcode_x},12^BY{module_width}^BCN,64,N,N,N^FD{barcode_value}^FS\n"
             
-            # 2. 動態生成所有變動文字的圖形（統一使用圖形模式，確保字型一致）
-            dynamic_graphics = {}  # 儲存動態生成的圖形定義和顯示指令
+            # 2~6. 文字行：(圖形名稱, 文字, Y 位置, 字級, 粗體, 置中)
+            text_lines = [
+                ("LBLORD", content['order_text'], 80, 22, False, True),
+                ("LBLNAME", content['name_line'], 104, 34, True, False),
+                ("LBLID", content['id_line'], 148, 25, False, False),
+                ("LBLTUBE", content['tube_line'], 180, 25, False, False),
+                ("LBLTIME", content['time_line'], 212, 25, False, False),
+            ]
             
-            # 生成身分證字號的圖形
-            if patient_id and patient_id != 'N/A':
-                item_name = f"ITEM_ID_DYN_{hash(patient_id) % 10000}"
-                id_graphic = self._text_to_zpl_graphic(patient_id, item_name)
-                if id_graphic:
-                    zpl_content += id_graphic + "\n"
-                    dynamic_graphics['patient_id'] = item_name
-            
-            # 生成病人姓名的圖形
-            if patient_name and patient_name != 'N/A':
-                item_name = f"ITEM_NAME_DYN_{hash(patient_name) % 10000}"
-                name_graphic = self._text_to_zpl_graphic(patient_name, item_name)
-                if name_graphic:
-                    zpl_content += name_graphic + "\n"
-                    dynamic_graphics['patient_name'] = item_name
-            
-            # 生成生日的圖形
-            if dob and dob != 'N/A':
-                item_name = f"ITEM_DOB_DYN_{hash(dob) % 10000}"
-                dob_graphic = self._text_to_zpl_graphic(dob, item_name)
-                if dob_graphic:
-                    zpl_content += dob_graphic + "\n"
-                    dynamic_graphics['dob'] = item_name
-            
-            # 生成列印時間的圖形
-            if print_time:
-                item_name = f"ITEM_TIME_DYN_{hash(print_time) % 10000}"
-                time_graphic = self._text_to_zpl_graphic(print_time, item_name)
-                if time_graphic:
-                    zpl_content += time_graphic + "\n"
-                    dynamic_graphics['print_time'] = item_name
-            
-            # 生成病歷號的圖形
-            chart_no = patient_data.get('chart_no', '').strip()
-            if chart_no:
-                item_name = f"ITEM_CHART_NO_DYN_{hash(chart_no) % 10000}"
-                chart_no_graphic = self._text_to_zpl_graphic(chart_no, item_name)
-                if chart_no_graphic:
-                    zpl_content += chart_no_graphic + "\n"
-                    dynamic_graphics['chart_no'] = item_name
-            
-            # 生成備註的圖形
-            if note:
-                item_name = f"ITEM_NOTE_DYN_{hash(note) % 10000}"
-                note_graphic = self._text_to_zpl_graphic(note, item_name)
-                if note_graphic:
-                    zpl_content += note_graphic + "\n"
-                    dynamic_graphics['note'] = item_name
-            
-            y_pos = 30  # 起始Y位置
-            
-            # 條碼 (如果啟用，使用病歷號或身分證字號)
-            if self.use_barcode:
-                # Code 128 條碼，高度50點
-                zpl_content += f"^FO30,{y_pos}^BY2^BCN,50,Y,N,N^FD{barcode_value}^FS\n"
-                y_pos += 70 + 12  # 條碼後移動位置（條碼本身帶一行文字，再加一行間距約12點）
-            
-            # 病歷號和身分證字號同行
-            if "CHART_NO" in self.zpl_fixed_graphics:
-                # 顯示「病歷號:」標籤
-                zpl_content += f"^FO30,{y_pos}^XGITEM_CHART_NO^FS\n"
-                chart_no_label_width = 60  # 「病歷號:」的寬度約60點
+            for item_name, text, y_pos, font_size, bold, center in text_lines:
+                if not text:
+                    continue
                 
-                # 顯示病歷號值（如果有）
-                if chart_no:
-                    if 'chart_no' in dynamic_graphics:
-                        zpl_content += f"^FO{30 + chart_no_label_width},{y_pos}^XG{dynamic_graphics['chart_no']}^FS\n"
-                    else:
-                        zpl_content += f"^FO{30 + chart_no_label_width},{y_pos}^A0N,22,22^FD{chart_no}^FS\n"
-                    # 病歷號後留空格，然後顯示身分證字號
-                    chart_no_value_width = len(chart_no) * 12  # 估算病歷號寬度
-                    id_x = 30 + chart_no_label_width + chart_no_value_width + 20  # 加20點間距
-                else:
-                    # 沒有病歷號，直接顯示身分證字號
-                    id_x = 30 + chart_no_label_width + 20
+                # 字太長時自動縮小字級，確保不超出標籤寬度
+                if self.zpl_chinese_font_path:
+                    while font_size > 16 and self._zpl_font(font_size, bold).getbbox(text)[2] > usable_width:
+                        font_size -= 1
                 
-                # 顯示身分證字號（不使用標籤，直接顯示值）
-                if 'patient_id' in dynamic_graphics:
-                    zpl_content += f"^FO{id_x},{y_pos}^XG{dynamic_graphics['patient_id']}^FS\n"
+                graphic, graphic_width = self._text_to_zpl_graphic(text, item_name, font_size, bold)
+                x_pos = (label_width_dots - graphic_width) // 2 if center else margin_x
+                if graphic:
+                    zpl_content += graphic + "\n"
+                    zpl_content += f"^FO{x_pos},{y_pos}^XGR:{item_name}.GRF,1,1^FS\n"
                 else:
-                    zpl_content += f"^FO{id_x},{y_pos}^A0N,22,22^FD{patient_id}^FS\n"
-            else:
-                # 如果沒有固定圖形，使用動態圖形或字型
-                if chart_no:
-                    chart_id_text = f"病歷號：{chart_no}   {patient_id}"
-                else:
-                    chart_id_text = f"病歷號：   {patient_id}"
-                # 生成整行文字的圖形
-                item_name = f"ITEM_CHART_ID_DYN_{hash(chart_id_text) % 10000}"
-                chart_id_graphic = self._text_to_zpl_graphic(chart_id_text, item_name)
-                if chart_id_graphic:
-                    zpl_content += chart_id_graphic + "\n"
-                    zpl_content += f"^FO30,{y_pos}^XG{item_name}^FS\n"
-                else:
-                    zpl_content += f"^FO30,{y_pos}^A0N,22,22^FD{chart_id_text}^FS\n"
-            y_pos += 40
+                    # 圖形生成失敗時使用印表機內建字型（不支援中文）
+                    zpl_content += f"^FO{margin_x},{y_pos}^A0N,{font_size},{font_size}^FD{text}^FS\n"
             
-            # 姓名與生日
-            if "NAME" in self.zpl_fixed_graphics:
-                # 使用固定圖形顯示「姓名:」
-                zpl_content += f"^FO30,{y_pos}^XGITEM_NAME^FS\n"
-                name_label_width = 50  # 「姓名:」的寬度約50點
-                
-                # 使用動態圖形顯示姓名
-                if 'patient_name' in dynamic_graphics:
-                    zpl_content += f"^FO{30 + name_label_width},{y_pos}^XG{dynamic_graphics['patient_name']}^FS\n"
-                else:
-                    # 如果圖形生成失敗，使用備用方案（字型）
-                    zpl_content += f"^FO{30 + name_label_width},{y_pos}^A0N,22,22^FD{patient_name}^FS\n"
-                
-                # 在同行的右側顯示生日
-                if "BIRTH" in self.zpl_fixed_graphics:
-                    birth_x = 200  # 生日標籤的 X 位置
-                    zpl_content += f"^FO{birth_x},{y_pos}^XGITEM_BIRTH^FS\n"
-                    birth_label_width = 50
-                    # 使用動態圖形顯示生日
-                    if 'dob' in dynamic_graphics:
-                        zpl_content += f"^FO{birth_x + birth_label_width},{y_pos}^XG{dynamic_graphics['dob']}^FS\n"
-                    else:
-                        # 如果圖形生成失敗，使用備用方案（字型）
-                        zpl_content += f"^FO{birth_x + birth_label_width},{y_pos}^A0N,22,22^FD{dob}^FS\n"
-                else:
-                    # 如果沒有固定圖形，直接顯示動態圖形
-                    if 'dob' in dynamic_graphics:
-                        zpl_content += f"^FO200,{y_pos}^XG{dynamic_graphics['dob']}^FS\n"
-                    else:
-                        zpl_content += f"^FO200,{y_pos}^A0N,22,22^FD{dob}^FS\n"
-            else:
-                # 如果沒有固定圖形，使用動態圖形
-                if 'patient_name' in dynamic_graphics:
-                    zpl_content += f"^FO30,{y_pos}^XG{dynamic_graphics['patient_name']}^FS\n"
-                else:
-                    zpl_content += f"^FO30,{y_pos}^A0N,22,22^FDName: {patient_name}^FS\n"
-                # 顯示生日
-                if 'dob' in dynamic_graphics:
-                    zpl_content += f"^FO200,{y_pos}^XG{dynamic_graphics['dob']}^FS\n"
-                else:
-                    zpl_content += f"^FO200,{y_pos}^A0N,22,22^FDDOB: {dob}^FS\n"
-            y_pos += 40
-            
-            # 列印時間（格式：YYYY/MM/DD   HH:MM）
-            time_parts = print_time.split(' ')
-            if len(time_parts) == 2:
-                date_part, time_part = time_parts
-                time_display = f"{date_part}   {time_part}"
-            else:
-                time_display = print_time
-            
-            # 生成新的時間顯示格式的圖形
-            if time_display != print_time:
-                item_name = f"ITEM_TIME_DYN_{hash(time_display) % 10000}"
-                time_graphic = self._text_to_zpl_graphic(time_display, item_name)
-                if time_graphic:
-                    zpl_content += time_graphic + "\n"
-                    dynamic_graphics['print_time_display'] = item_name
-            
-            if "TIME" in self.zpl_fixed_graphics:
-                zpl_content += f"^FO30,{y_pos}^XGITEM_TIME^FS\n"
-                time_label_width = 80  # 「列印時間:」的寬度約80點
-                # 時間值往右移動
-                time_value_x = 30 + time_label_width + 22
-                # 使用動態圖形顯示列印時間
-                if 'print_time_display' in dynamic_graphics:
-                    zpl_content += f"^FO{time_value_x},{y_pos}^XG{dynamic_graphics['print_time_display']}^FS\n"
-                elif 'print_time' in dynamic_graphics:
-                    zpl_content += f"^FO{time_value_x},{y_pos}^XG{dynamic_graphics['print_time']}^FS\n"
-                else:
-                    # 如果圖形生成失敗，使用備用方案（字型）
-                    zpl_content += f"^FO{time_value_x},{y_pos}^A0N,22,22^FD{time_display}^FS\n"
-            else:
-                # 如果沒有固定圖形，使用動態圖形
-                if 'print_time_display' in dynamic_graphics:
-                    zpl_content += f"^FO30,{y_pos}^XG{dynamic_graphics['print_time_display']}^FS\n"
-                elif 'print_time' in dynamic_graphics:
-                    zpl_content += f"^FO30,{y_pos}^XG{dynamic_graphics['print_time']}^FS\n"
-                else:
-                    zpl_content += f"^FO30,{y_pos}^A0N,22,22^FD列印時間: {time_display}^FS\n"
-            y_pos += 40
-            
-            # 備註 (如果有)
-            if note:
-                if "NOTE" in self.zpl_fixed_graphics:
-                    zpl_content += f"^FO30,{y_pos}^XGITEM_NOTE^FS\n"
-                    note_label_width = 50  # 「備註:」的寬度約50點
-                    # 使用動態圖形顯示備註
-                    if 'note' in dynamic_graphics:
-                        zpl_content += f"^FO{30 + note_label_width},{y_pos}^XG{dynamic_graphics['note']}^FS\n"
-                    else:
-                        # 如果圖形生成失敗，使用備用方案（字型）
-                        zpl_content += f"^FO{30 + note_label_width},{y_pos}^A0N,22,22^FD{note}^FS\n"
-                else:
-                    # 如果沒有固定圖形，使用動態圖形
-                    if 'note' in dynamic_graphics:
-                        zpl_content += f"^FO30,{y_pos}^XG{dynamic_graphics['note']}^FS\n"
-                    else:
-                        zpl_content += f"^FO30,{y_pos}^A0N,22,22^FDNote: {note}^FS\n"
-            
-            # ZPL 指令結束
-            zpl_content += "^XZ\n"
-            
+            zpl_content += "^XZ\n"  # ZPL 指令結束
             return zpl_content
             
         except Exception as e:
             logger.error(f"生成 ZPL 內容失敗: {e}")
             raise PrintManagerError(f"生成 ZPL 內容失敗: {e}")
-
     def _generate_label_zpl(self, patient_data, filename):
         """生成 ZPL 標籤檔案 (向後相容)"""
         try:
@@ -1083,7 +749,9 @@ class PrintManager:
             test_data = {
                 "id": "TEST123456",
                 "name": "測試病人",
-                "dob": "1990/01/01"
+                "dob": "079/01/01",
+                "order_no": "TEST0001",
+                "tube": "測試採檢管"
             }
             
             # 根據模式測試

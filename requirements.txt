@@ -11,6 +11,10 @@ reportlab>=3.6.0
 python-barcode>=0.15.0
 Pillow>=9.0.0
 
+# 介面主題 (定案1：Sun Valley 淺色主題)
+# PyInstaller 打包時需加上 --collect-data sv_ttk 以包含主題檔
+sv-ttk>=2.6.0
+
 # Windows COM 支援 (建議安裝，用於健保卡讀卡機)
 pywin32>=300
 
