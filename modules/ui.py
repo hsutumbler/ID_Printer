@@ -10,14 +10,18 @@ from .data_processor import DataProcessor, DataProcessingError
 from .print_manager import PrintManager, PrintManagerError
 from .record_manager import RecordManager, RecordManagerError
 from .version import APP_TITLE, VERSION_LABEL
+from . import theme
 
 class MedicalCardApp:
     def __init__(self, root, dll_path=None):
         self.root = root
         self.root.title(APP_TITLE)
-        self.root.geometry("650x860")  # 視窗高度需容納檢驗單清單
+        self.root.geometry("720x940")  # 視窗大小需容納檢驗單清單（定案1 樣式）
         self.root.resizable(True, True)  # 允許調整視窗大小
-        self.root.minsize(600, 800)  # 最小視窗高度需容納所有欄位
+        self.root.minsize(680, 880)  # 最小視窗大小需容納所有欄位
+        
+        # 介面樣式：定案1（Sun Valley 淺色主題），需在設定字體前套用
+        theme.apply_base_theme(self.root)
         
         # 設定全局字體為微軟正黑體
         self.default_font = "微軟正黑體"
@@ -55,6 +59,9 @@ class MedicalCardApp:
         
         # 建立 UI
         self.create_widgets()
+        
+        # 套用定案1 的淺灰立體按鈕
+        theme.apply_raised_buttons(self.root, self.default_font)
         
         # 顯示今日統計
         self.update_statistics()
@@ -151,8 +158,8 @@ class MedicalCardApp:
         
         # 使用可捲動的文字顯示，以便顯示較長的錯誤訊息
         self.status_label = ttk.Label(status_inner_frame, textvariable=self.status_text, 
-                                     font=(self.default_font, 10), foreground="blue",
-                                     wraplength=500)  # 設置文字換行寬度
+                                     font=(self.default_font, 10), foreground="#1a7f37",
+                                     wraplength=560)  # 設置文字換行寬度
         self.status_label.pack(anchor='w')
 
         # 模式選擇區
@@ -338,7 +345,7 @@ class MedicalCardApp:
         ttk.Label(input_frame, text="單號:").pack(side='left')
         self.order_no_var = tk.StringVar()
         self.order_no_entry = ttk.Entry(input_frame, textvariable=self.order_no_var, 
-                                        font=(self.default_font, 11), width=16)
+                                        font=(self.default_font, 11), width=13)
         self.order_no_entry.pack(side='left', padx=(2, 10))
         # 條碼掃描器會在單號後送出 Enter，按 Enter 即加入清單
         self.order_no_entry.bind('<Return>', lambda event: self.add_order())
@@ -346,12 +353,12 @@ class MedicalCardApp:
         ttk.Label(input_frame, text="採檢管:").pack(side='left')
         self.tube_var = tk.StringVar(value=self.tube_types[0])
         self.tube_combo = ttk.Combobox(input_frame, textvariable=self.tube_var, values=self.tube_types,
-                                       state='readonly', width=14)
+                                       state='readonly', width=12)
         self.tube_combo.pack(side='left', padx=(2, 10))
         
         ttk.Label(input_frame, text="張數:").pack(side='left')
         self.copies_var = tk.IntVar(value=self.default_copies)
-        self.copies_spinbox = ttk.Spinbox(input_frame, from_=1, to=self.max_copies, width=4,
+        self.copies_spinbox = ttk.Spinbox(input_frame, from_=1, to=self.max_copies, width=3,
                                           textvariable=self.copies_var)
         self.copies_spinbox.pack(side='left', padx=(2, 10))
         self.copies_spinbox.bind('<Return>', lambda event: self.add_order())
