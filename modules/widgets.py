@@ -19,17 +19,36 @@ COLORS = {
     'dark': '#1f2630',
 }
 
-# 管色圓點顏色（依 config.ini 採檢管清單順序循環使用，對應管蓋顏色）
-TUBE_DOT_COLORS = [
-    '#facc15',  # 黃
-    '#22c55e',  # 綠
-    '#8b5cf6',  # 紫
-    '#ef4444',  # 紅
-    '#3b82f6',  # 藍
-    '#ec4899',  # 粉紅
-    '#14b8a6',  # 青
-    '#9ca3af',  # 灰
-]
+# 管色名稱對應的圓點顏色（config.ini 採檢管清單中「名稱 | 管色」的管色）
+TUBE_COLOR_NAMES = {
+    '黃': '#facc15',
+    '綠': '#22c55e',
+    '紫': '#8b5cf6',
+    '紅': '#ef4444',
+    '藍': '#3b82f6',
+    '淺藍': '#7dd3fc',
+    '粉紅': '#ec4899',
+    '橘': '#f97316',
+    '青': '#14b8a6',
+    '灰': '#9ca3af',
+    '黑': '#1f2937',
+    '白': '#ffffff',
+}
+DEFAULT_TUBE_COLOR = '#9ca3af'
+
+
+def resolve_tube_color(name):
+    """將管色名稱或色碼轉成顏色，無法辨識時回傳 None"""
+    name = (name or '').strip()
+    if name in TUBE_COLOR_NAMES:
+        return TUBE_COLOR_NAMES[name]
+    if len(name) == 7 and name.startswith('#'):
+        try:
+            int(name[1:], 16)
+            return name
+        except ValueError:
+            return None
+    return None
 
 
 class Card(tk.Frame):
@@ -128,9 +147,11 @@ class OrderList(tk.Frame):
     """
     COLUMN_WIDTHS = (0.36, 0.10, 0.32, 0.14, 0.08)  # 單號、管色、採檢管、張數、刪除 的寬度比例
 
-    def __init__(self, parent, tube_types, max_copies, font_family, on_change=None, on_error=None):
+    def __init__(self, parent, tube_types, max_copies, font_family, on_change=None, on_error=None,
+                 tube_colors=None):
         super().__init__(parent, bg=COLORS['card_bg'])
         self.tube_types = list(tube_types)
+        self.tube_colors = dict(tube_colors or {})  # 採檢管名稱 -> 圓點顏色
         self.max_copies = max_copies
         self.font_family = font_family
         self.on_change = on_change
@@ -171,9 +192,7 @@ class OrderList(tk.Frame):
         self.canvas.yview_scroll(int(-event.delta / 120) or (-1 if event.delta > 0 else 1), 'units')
 
     def _dot_color(self, tube):
-        if tube in self.tube_types:
-            return TUBE_DOT_COLORS[self.tube_types.index(tube) % len(TUBE_DOT_COLORS)]
-        return TUBE_DOT_COLORS[-1]
+        return self.tube_colors.get(tube) or DEFAULT_TUBE_COLOR
 
     # ---- 與 Treeview 相容的介面 ----
     def get_children(self):

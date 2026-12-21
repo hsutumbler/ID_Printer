@@ -11,7 +11,7 @@ from .print_manager import PrintManager, PrintManagerError
 from .record_manager import RecordManager, RecordManagerError
 from .version import APP_TITLE, VERSION_LABEL
 from . import theme
-from .widgets import COLORS, Card, StepHeader, Segmented, StatusPill, OrderList
+from .widgets import COLORS, Card, StepHeader, Segmented, StatusPill, OrderList, resolve_tube_color
 
 class MedicalCardApp:
     def __init__(self, root, dll_path=None):
@@ -264,16 +264,28 @@ class MedicalCardApp:
         config = configparser.ConfigParser()
         config.read('config.ini', encoding='utf-8')
         
+        # 每行一種採檢管，格式「名稱 | 管色」，管色可省略
         raw_tubes = config.get('採檢管設定', 'tube_types', fallback='')
         tubes = []
+        colors = {}
         for line in raw_tubes.replace(',', '\n').splitlines():
-            line = line.strip()
-            if line and line not in tubes:
-                tubes.append(line)
+            name, _, color_name = line.partition('|')
+            name = name.strip()
+            if not name or name in tubes:
+                continue
+            tubes.append(name)
+            color = resolve_tube_color(color_name)
+            if color:
+                colors[name] = color
+            elif color_name.strip():
+                logger.warning(f"無法辨識採檢管 {name} 的管色: {color_name.strip()}")
         if not tubes:
             tubes = ["04黃頭管(SST)", "05綠頭管", "07紫頭管3mL"]
+            colors = {tubes[0]: resolve_tube_color('黃'), tubes[1]: resolve_tube_color('綠'),
+                      tubes[2]: resolve_tube_color('紫')}
             logger.warning("config.ini 未設定採檢管清單，使用預設清單")
         self.tube_types = tubes
+        self.tube_colors = colors
         
         self.default_copies = config.getint('標籤設定', 'default_print_count', fallback=1)
         self.max_copies = config.getint('標籤設定', 'max_print_count', fallback=10)
@@ -347,7 +359,8 @@ class MedicalCardApp:
         # 單號清單
         self.order_tree = OrderList(card, self.tube_types, self.max_copies, f,
                                     on_change=self._on_order_list_edited,
-                                    on_error=lambda msg: messagebox.showwarning("張數錯誤", msg))
+                                    on_error=lambda msg: messagebox.showwarning("張數錯誤", msg),
+                                    tube_colors=self.tube_colors)
         self.order_tree.pack(fill='both', expand=True, pady=(16, 0))
         self.order_tree.bind('<Delete>', lambda event: self.delete_selected_orders())
         
