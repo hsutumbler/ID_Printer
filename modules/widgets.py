@@ -19,16 +19,16 @@ COLORS = {
     'dark': '#1f2630',
 }
 
-# 採檢管標籤顏色（依 config.ini 清單順序循環使用）：(底色, 文字色)
-TUBE_CHIP_COLORS = [
-    ('#fef3c7', '#92400e'),  # 黃
-    ('#dcfce7', '#166534'),  # 綠
-    ('#ede9fe', '#5b21b6'),  # 紫
-    ('#fee2e2', '#991b1b'),  # 紅
-    ('#dbeafe', '#1e40af'),  # 藍
-    ('#fce7f3', '#9d174d'),  # 粉紅
-    ('#ccfbf1', '#115e59'),  # 青
-    ('#f3f4f6', '#374151'),  # 灰
+# 管色圓點顏色（依 config.ini 採檢管清單順序循環使用，對應管蓋顏色）
+TUBE_DOT_COLORS = [
+    '#facc15',  # 黃
+    '#22c55e',  # 綠
+    '#8b5cf6',  # 紫
+    '#ef4444',  # 紅
+    '#3b82f6',  # 藍
+    '#ec4899',  # 粉紅
+    '#14b8a6',  # 青
+    '#9ca3af',  # 灰
 ]
 
 
@@ -126,7 +126,7 @@ class OrderList(tk.Frame):
     提供與 ttk.Treeview 類似的介面（insert / delete / get_children / item / selection / see），
     雙擊採檢管或張數可直接修改，修改或刪除後呼叫 on_change。
     """
-    COLUMN_WIDTHS = (0.40, 0.38, 0.14, 0.08)  # 單號、採檢管、張數、刪除 的寬度比例
+    COLUMN_WIDTHS = (0.36, 0.10, 0.32, 0.14, 0.08)  # 單號、管色、採檢管、張數、刪除 的寬度比例
 
     def __init__(self, parent, tube_types, max_copies, font_family, on_change=None, on_error=None):
         super().__init__(parent, bg=COLORS['card_bg'])
@@ -145,7 +145,7 @@ class OrderList(tk.Frame):
         head = tk.Frame(self, bg=COLORS['table_head_bg'], height=36)
         head.pack(fill='x')
         head.pack_propagate(False)
-        for index, text in enumerate(("單號", "採檢管", "張數", "")):
+        for index, text in enumerate(("單號", "管色", "採檢管", "張數", "")):
             tk.Label(head, text=text, bg=COLORS['table_head_bg'], fg=COLORS['muted'], anchor='w',
                      font=(font_family, 10, 'bold')).place(relx=self._relx(index), rely=0.5, anchor='w', x=14)
         tk.Frame(self, bg=COLORS['divider'], height=1).pack(fill='x')
@@ -170,10 +170,10 @@ class OrderList(tk.Frame):
     def _on_mousewheel(self, event):
         self.canvas.yview_scroll(int(-event.delta / 120) or (-1 if event.delta > 0 else 1), 'units')
 
-    def _chip_colors(self, tube):
+    def _dot_color(self, tube):
         if tube in self.tube_types:
-            return TUBE_CHIP_COLORS[self.tube_types.index(tube) % len(TUBE_CHIP_COLORS)]
-        return TUBE_CHIP_COLORS[-1]
+            return TUBE_DOT_COLORS[self.tube_types.index(tube) % len(TUBE_DOT_COLORS)]
+        return TUBE_DOT_COLORS[-1]
 
     # ---- 與 Treeview 相容的介面 ----
     def get_children(self):
@@ -228,22 +228,26 @@ class OrderList(tk.Frame):
         frame = row['frame']
         f = self.font_family
         order_label = tk.Label(frame, font=(f, 11), anchor='w', fg=COLORS['text'])
-        chip = tk.Label(frame, font=(f, 10, 'bold'), padx=10, pady=2)
+        dot = tk.Canvas(frame, width=18, height=18, highlightthickness=0)
+        dot.create_oval(2, 2, 16, 16, width=1, outline='#4b5563', tags='dot')
+        chip = tk.Label(frame, font=(f, 11), anchor='w', fg=COLORS['text'])
         copies_label = tk.Label(frame, font=(f, 11), anchor='w', fg=COLORS['text'])
         remove = tk.Label(frame, text="✕", font=(f, 11), fg=COLORS['faint'], cursor='hand2')
         order_label.place(relx=self._relx(0), rely=0.5, anchor='w', x=14)
-        chip.place(relx=self._relx(1), rely=0.5, anchor='w', x=14)
-        copies_label.place(relx=self._relx(2), rely=0.5, anchor='w', x=14)
-        remove.place(relx=self._relx(3), rely=0.5, anchor='w', x=14)
+        dot.place(relx=self._relx(1), rely=0.5, anchor='w', x=16)
+        chip.place(relx=self._relx(2), rely=0.5, anchor='w', x=14)
+        copies_label.place(relx=self._relx(3), rely=0.5, anchor='w', x=14)
+        remove.place(relx=self._relx(4), rely=0.5, anchor='w', x=14)
         tk.Frame(frame, bg=COLORS['row_border'], height=1).place(relx=0, rely=1.0, relwidth=1.0, anchor='sw')
-        row['cells'] = {'order': order_label, 'chip': chip, 'copies': copies_label, 'remove': remove}
+        row['cells'] = {'order': order_label, 'dot': dot, 'chip': chip, 'copies': copies_label, 'remove': remove}
 
-        for widget in (frame, order_label, chip, copies_label):
+        for widget in (frame, order_label, dot, chip, copies_label):
             widget.bind('<Button-1>', lambda e, i=item_id: self._on_click(i, e))
             widget.bind('<MouseWheel>', self._on_mousewheel)
         frame.bind('<Double-1>', lambda e, i=item_id: self.start_edit(i, 'tube'))
         order_label.bind('<Double-1>', lambda e, i=item_id: self.start_edit(i, 'tube'))
         chip.bind('<Double-1>', lambda e, i=item_id: self.start_edit(i, 'tube'))
+        dot.bind('<Double-1>', lambda e, i=item_id: self.start_edit(i, 'tube'))
         copies_label.bind('<Double-1>', lambda e, i=item_id: self.start_edit(i, 'copies'))
         remove.bind('<Button-1>', lambda e, i=item_id: self._remove_clicked(i))
         remove.bind('<Enter>', lambda e: e.widget.configure(fg='#b42318'))
@@ -254,10 +258,11 @@ class OrderList(tk.Frame):
         row = self.rows[item_id]
         order_no, tube, copies = row['values']
         bg = COLORS['row_selected'] if item_id in self.selected else COLORS['card_bg']
-        chip_bg, chip_fg = self._chip_colors(tube)
         row['frame'].configure(bg=bg)
         row['cells']['order'].configure(text=order_no, bg=bg)
-        row['cells']['chip'].configure(text=tube, bg=chip_bg, fg=chip_fg)
+        row['cells']['dot'].configure(bg=bg)
+        row['cells']['dot'].itemconfigure('dot', fill=self._dot_color(tube))
+        row['cells']['chip'].configure(text=tube, bg=bg)
         row['cells']['copies'].configure(text=str(copies), bg=bg)
         row['cells']['remove'].configure(bg=bg)
 
@@ -293,11 +298,11 @@ class OrderList(tk.Frame):
         if field == 'tube':
             editor = ttk.Combobox(frame, values=self.tube_types, state='readonly', width=14)
             editor.set(values[1])
-            editor.place(relx=self._relx(1), rely=0.5, anchor='w', x=8)
+            editor.place(relx=self._relx(2), rely=0.5, anchor='w', x=8)
         else:
             editor = ttk.Spinbox(frame, from_=1, to=self.max_copies, width=4)
             editor.set(values[2])
-            editor.place(relx=self._relx(2), rely=0.5, anchor='w', x=8)
+            editor.place(relx=self._relx(3), rely=0.5, anchor='w', x=8)
         self.editor = editor
         editor.focus_set()
 

@@ -329,7 +329,7 @@ class MedicalCardApp:
         # 一律使用大標籤機（ZPL）列印
         self.printer_mode_var = tk.StringVar(value="zpl")
         
-        self.print_button = ttk.Button(bar, text="🖨  列印全部標籤", command=self.print_labels,
+        self.print_button = ttk.Button(bar, text="🖨  列印標籤", command=self.print_labels,
                                        state=tk.DISABLED)
         self.print_button.pack(side='right', ipadx=10)
         
