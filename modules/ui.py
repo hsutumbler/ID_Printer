@@ -483,7 +483,6 @@ class MedicalCardApp:
         title_row.pack(fill='x', pady=(0, 14))
         tk.Label(title_row, text="今日統計", bg=COLORS['card_bg'], fg=COLORS['text'],
                  font=(f, 14, 'bold')).pack(side='left')
-        ttk.Button(title_row, text="匯出完整資料", command=self.export_today_complete_data).pack(side='right')
         
         tiles = tk.Frame(stats_card, bg=COLORS['card_bg'])
         tiles.pack(fill='x', pady=(0, 16))
@@ -501,6 +500,11 @@ class MedicalCardApp:
                      anchor='w').pack(fill='x')
             self.stat_vars[key] = var
         
+        # 匯出按鈕放在右下角（需在表格之前 pack 才能保留底部空間）
+        stats_bottom = tk.Frame(stats_card, bg=COLORS['card_bg'])
+        stats_bottom.pack(side='bottom', fill='x', pady=(14, 0))
+        ttk.Button(stats_bottom, text="匯出", command=self.export_today_complete_data, width=8).pack(side='right')
+        
         self.stats_tree, self.stats_tree_data = self._create_records_table(stats_card, 'browse')
         
         # ===== 補列印 =====
@@ -510,10 +514,14 @@ class MedicalCardApp:
         title_row.pack(fill='x', pady=(0, 6))
         tk.Label(title_row, text="補列印", bg=COLORS['card_bg'], fg=COLORS['text'],
                  font=(f, 14, 'bold')).pack(side='left')
-        reprint_button = ttk.Button(title_row, text="🖨  列印", command=self.reprint_selected_labels)
-        reprint_button.pack(side='right')
         tk.Label(reprint_card, text="選取今日的列印記錄（可按住 Ctrl 或 Shift 多選），每筆依原本的張數補印。", bg=COLORS['card_bg'], fg=COLORS['muted'], font=(f, 10),
                  anchor='w').pack(fill='x', pady=(0, 14))
+        # 列印按鈕放在右下角（需在表格之前 pack 才能保留底部空間）
+        reprint_bottom = tk.Frame(reprint_card, bg=COLORS['card_bg'])
+        reprint_bottom.pack(side='bottom', fill='x', pady=(14, 0))
+        ttk.Button(reprint_bottom, text="🖨  列印", command=self.reprint_selected_labels,
+                   width=8).pack(side='right')
+        
         self.records_tree, self.records_data = self._create_records_table(reprint_card, 'extended')
         
         self.stats_content_created = True
