@@ -193,43 +193,43 @@ class MedicalCardApp:
         label_font = (self.default_font, 11, "bold")
         entry_font = (self.default_font, 13)
         
-        def field_label(text, row, column):
-            ttk.Label(patient_frame, text=text, anchor='w', font=label_font).grid(
-                row=row, column=column, sticky='w', padx=(0, 5), pady=3)
+        # 左右兩半等寬：左排（姓名、病歷號、身分證）、右排（性別、生日、備註）從中線開始
+        patient_frame.columnconfigure(0, weight=1, uniform='patient_half')
+        patient_frame.columnconfigure(1, weight=1, uniform='patient_half')
+        
+        def field_cell(text, row, column):
+            """建立一格「標籤 + 輸入欄」，回傳放輸入欄的框架"""
+            cell = ttk.Frame(patient_frame)
+            cell.grid(row=row, column=column, sticky='w', pady=3)
+            ttk.Label(cell, text=text, anchor='w', font=label_font, width=7).pack(side='left')
+            return cell
+        
+        entry_width = 14  # 左右兩排的輸入欄寬度一致
         
         # 第一列：姓名（放大顯示，方便核對）、性別
-        field_label("姓名:", 0, 0)
-        self.name_entry = ttk.Entry(patient_frame, textvariable=self.patient_name_var, 
+        self.name_entry = ttk.Entry(field_cell("姓名:", 0, 0), textvariable=self.patient_name_var, 
                                   font=(self.default_font, 15, "bold"), state='readonly',
                                   width=12)
-        self.name_entry.grid(row=0, column=1, sticky='w', pady=3)
-        field_label("性別:", 0, 2)
-        self.sex_entry = ttk.Entry(patient_frame, textvariable=self.patient_sex_var, 
-                                 font=entry_font, state='readonly', width=6)
-        self.sex_entry.grid(row=0, column=3, sticky='w', pady=3)
+        self.name_entry.pack(side='left')
+        self.sex_entry = ttk.Entry(field_cell("性別:", 0, 1), textvariable=self.patient_sex_var, 
+                                 font=entry_font, state='readonly', width=entry_width)
+        self.sex_entry.pack(side='left')
         
         # 第二列：病歷號、生日
-        field_label("病歷號:", 1, 0)
-        self.chart_no_entry = ttk.Entry(patient_frame, textvariable=self.patient_chart_no_var, 
-                                       font=entry_font, state='normal', width=14)
-        self.chart_no_entry.grid(row=1, column=1, sticky='w', pady=3)
-        field_label("生日:", 1, 2)
-        self.dob_entry = ttk.Entry(patient_frame, textvariable=self.patient_dob_var, 
-                                 font=entry_font, state='readonly', width=11)
-        self.dob_entry.grid(row=1, column=3, sticky='w', pady=3)
+        self.chart_no_entry = ttk.Entry(field_cell("病歷號:", 1, 0), textvariable=self.patient_chart_no_var, 
+                                       font=entry_font, state='normal', width=entry_width)
+        self.chart_no_entry.pack(side='left')
+        self.dob_entry = ttk.Entry(field_cell("生日:", 1, 1), textvariable=self.patient_dob_var, 
+                                 font=entry_font, state='readonly', width=entry_width)
+        self.dob_entry.pack(side='left')
         
         # 第三列：身分證字號、備註
-        field_label("身分證:", 2, 0)
-        self.id_entry = ttk.Entry(patient_frame, textvariable=self.patient_id_var, 
-                                font=entry_font, state='readonly', width=14)
-        self.id_entry.grid(row=2, column=1, sticky='w', pady=3)
-        field_label("備註:", 2, 2)
-        self.note_entry = ttk.Entry(patient_frame, textvariable=self.patient_note_var, 
-                                  font=entry_font, width=11)
-        self.note_entry.grid(row=2, column=3, sticky='w', pady=3)
-        
-        patient_frame.columnconfigure(1, weight=1)
-        patient_frame.columnconfigure(2, pad=10)
+        self.id_entry = ttk.Entry(field_cell("身分證:", 2, 0), textvariable=self.patient_id_var, 
+                                font=entry_font, state='readonly', width=entry_width)
+        self.id_entry.pack(side='left')
+        self.note_entry = ttk.Entry(field_cell("備註:", 2, 1), textvariable=self.patient_note_var, 
+                                  font=entry_font, width=entry_width)
+        self.note_entry.pack(side='left')
         
         # 綁定備註欄位的字數限制
         self.patient_note_var.trace_add('write', self._on_note_change)
@@ -356,7 +356,7 @@ class MedicalCardApp:
         self.copies_spinbox.pack(side='left', padx=(2, 10))
         self.copies_spinbox.bind('<Return>', lambda event: self.add_order())
         
-        ttk.Button(input_frame, text="加入", command=self.add_order, width=6).pack(side='left')
+        ttk.Button(input_frame, text="加入", command=self.add_order, width=8).pack(side='left')
         
         # 單號清單
         tree_frame = ttk.Frame(order_frame)
@@ -364,12 +364,13 @@ class MedicalCardApp:
         
         self.order_tree = ttk.Treeview(tree_frame, columns=('order_no', 'tube', 'copies'),
                                        show='headings', selectmode='extended', height=5)
-        self.order_tree.heading('order_no', text='單號')
-        self.order_tree.heading('tube', text='採檢管')
-        self.order_tree.heading('copies', text='張數')
-        self.order_tree.column('order_no', width=200, anchor='center')
-        self.order_tree.column('tube', width=200, anchor='center')
-        self.order_tree.column('copies', width=80, anchor='center')
+        # 標題與內容一律靠左，每欄第一個字上下對齊
+        self.order_tree.heading('order_no', text='單號', anchor='w')
+        self.order_tree.heading('tube', text='採檢管', anchor='w')
+        self.order_tree.heading('copies', text='張數', anchor='w')
+        self.order_tree.column('order_no', width=200, anchor='w')
+        self.order_tree.column('tube', width=200, anchor='w')
+        self.order_tree.column('copies', width=80, anchor='w')
         
         order_scrollbar = ttk.Scrollbar(tree_frame, orient='vertical', command=self.order_tree.yview)
         self.order_tree.configure(yscrollcommand=order_scrollbar.set)
