@@ -510,7 +510,7 @@ class MedicalCardApp:
         title_row.pack(fill='x', pady=(0, 6))
         tk.Label(title_row, text="補列印", bg=COLORS['card_bg'], fg=COLORS['text'],
                  font=(f, 14, 'bold')).pack(side='left')
-        reprint_button = ttk.Button(title_row, text="🖨  補列印選取的記錄", command=self.reprint_selected_labels)
+        reprint_button = ttk.Button(title_row, text="🖨  列印", command=self.reprint_selected_labels)
         reprint_button.pack(side='right')
         tk.Label(reprint_card, text="選取今日的列印記錄（可按住 Ctrl 或 Shift 多選），每筆依原本的張數補印。", bg=COLORS['card_bg'], fg=COLORS['muted'], font=(f, 10),
                  anchor='w').pack(fill='x', pady=(0, 14))
