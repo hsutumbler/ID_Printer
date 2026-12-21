@@ -326,9 +326,8 @@ class MedicalCardApp:
         bar.pack(fill='x')
         StepHeader(bar, 3, "列印", f).pack(side='left')
         
-        self.printer_mode_var = tk.StringVar(value="pdf")  # 預設為PDF模式
-        Segmented(bar, self.printer_mode_var, [("zpl", "大標籤機 (ZPL)"), ("pdf", "小標籤機 (PDF)")],
-                  f).pack(side='left', padx=(18, 0))
+        # 一律使用大標籤機（ZPL）列印
+        self.printer_mode_var = tk.StringVar(value="zpl")
         
         self.print_button = ttk.Button(bar, text="🖨  列印全部標籤", command=self.print_labels,
                                        state=tk.DISABLED)
@@ -336,10 +335,7 @@ class MedicalCardApp:
         
         totals = tk.Frame(bar, bg=COLORS['card_bg'])
         totals.pack(side='right', padx=(0, 18))
-        self.order_count_var = tk.StringVar()
         self.label_count_var = tk.StringVar()
-        tk.Label(totals, textvariable=self.order_count_var, bg=COLORS['card_bg'], fg=COLORS['faint'],
-                 font=(f, 10), anchor='e').pack(fill='x')
         tk.Label(totals, textvariable=self.label_count_var, bg=COLORS['card_bg'], fg=COLORS['text'],
                  font=(f, 14, 'bold'), anchor='e').pack(fill='x')
         
@@ -376,8 +372,7 @@ class MedicalCardApp:
         """清單變更後更新提示文字與列印按鈕狀態"""
         orders = self._get_orders()
         total_labels = sum(o["copies"] for o in orders)
-        self.order_count_var.set(f"共 {len(orders)} 筆")
-        self.label_count_var.set(f"將印 {total_labels} 張")
+        self.label_count_var.set(f"共列印 {total_labels} 張")
         self._update_print_button_state()
 
     def _update_print_button_state(self):
@@ -504,8 +499,7 @@ class MedicalCardApp:
                  font=(f, 14, 'bold')).pack(side='left')
         reprint_button = ttk.Button(title_row, text="🖨  補列印選取的記錄", command=self.reprint_selected_labels)
         reprint_button.pack(side='right')
-        tk.Label(reprint_card, text="選取今日的列印記錄（可按住 Ctrl 或 Shift 多選），每筆依原本的張數補印，"
-                 "標籤機依主畫面的設定。", bg=COLORS['card_bg'], fg=COLORS['muted'], font=(f, 10),
+        tk.Label(reprint_card, text="選取今日的列印記錄（可按住 Ctrl 或 Shift 多選），每筆依原本的張數補印。", bg=COLORS['card_bg'], fg=COLORS['muted'], font=(f, 10),
                  anchor='w').pack(fill='x', pady=(0, 14))
         self.records_tree, self.records_data = self._create_records_table(reprint_card, 'extended')
         
