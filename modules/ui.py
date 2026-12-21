@@ -11,14 +11,15 @@ from .print_manager import PrintManager, PrintManagerError
 from .record_manager import RecordManager, RecordManagerError
 from .version import APP_TITLE, VERSION_LABEL
 from . import theme
+from .widgets import COLORS, Card, StepHeader, Segmented, StatusPill, OrderList
 
 class MedicalCardApp:
     def __init__(self, root, dll_path=None):
         self.root = root
         self.root.title(APP_TITLE)
-        self.root.geometry("720x940")  # 視窗大小需容納檢驗單清單（定案1 樣式）
+        self.root.geometry("1180x720")  # 寬螢幕雙欄版面
         self.root.resizable(True, True)  # 允許調整視窗大小
-        self.root.minsize(680, 880)  # 最小視窗大小需容納所有欄位
+        self.root.minsize(1040, 660)  # 最小視窗大小需容納所有欄位
         
         # 介面樣式：定案1（Sun Valley 淺色主題），需在設定字體前套用
         theme.apply_base_theme(self.root)
@@ -62,6 +63,7 @@ class MedicalCardApp:
         
         # 套用定案1 的淺灰立體按鈕
         theme.apply_raised_buttons(self.root, self.default_font)
+        theme.apply_primary_button(self.root, self.default_font, self.print_button)
         
         # 顯示今日統計
         self.update_statistics()
@@ -108,43 +110,9 @@ class MedicalCardApp:
         logger.info("使用者介面初始化完成")
 
     def create_widgets(self):
-        """建立 UI 元件"""
-        # 建立頁籤式設計
-        self.tab_control = ttk.Notebook(self.root)
-        self.tab_control.pack(fill='both', expand=True, padx=5, pady=5)
-        
-        # 綁定分頁切換事件
-        self.tab_control.bind("<<NotebookTabChanged>>", self.on_tab_changed)
-        
-        # 主畫面頁籤
-        main_tab = ttk.Frame(self.tab_control)
-        self.tab_control.add(main_tab, text="主畫面")
-        
-        # 今日統計頁籤
-        self.stats_tab = ttk.Frame(self.tab_control)
-        self.tab_control.add(self.stats_tab, text="今日統計")
-        
-        # ===== 主畫面頁籤內容 =====
-        # 主標題
-        title_frame = ttk.Frame(main_tab)
-        title_frame.pack(pady=10, fill='x')
-        
-        title_label = ttk.Label(title_frame, text="健保卡資料讀取與標籤列印系統", 
-                               font=(self.default_font, 16, "bold"))
-        title_label.pack()
-        
-        subtitle_label = ttk.Label(title_frame, text="檢驗科抽血櫃台專用", 
-                                  font=(self.default_font, 10), foreground="gray")
-        subtitle_label.pack()
-        
-        # 狀態訊息區 - 使用固定高度避免推移佈局
-        status_frame = ttk.LabelFrame(main_tab, text="系統狀態", padding=10)
-        status_frame.pack(pady=5, padx=20, fill='x')
-        
-        # 創建一個固定高度的框架來容納狀態訊息
-        status_inner_frame = ttk.Frame(status_frame, height=30)
-        status_inner_frame.pack(fill='x')
-        status_inner_frame.pack_propagate(False)  # 禁止自動調整大小
+        """建立 UI 元件：上方標題列 + 頁面（主畫面、今日統計、補列印）"""
+        f = self.default_font
+        self.root.configure(bg=COLORS['app_bg'])
         
         self.status_text = tk.StringVar()
         # 根據離線模式設定初始狀態訊息
@@ -156,40 +124,67 @@ class MedicalCardApp:
         else:
             self.status_text.set("請插入健保卡並點擊讀取")
         
-        # 使用可捲動的文字顯示，以便顯示較長的錯誤訊息
-        self.status_label = ttk.Label(status_inner_frame, textvariable=self.status_text, 
-                                     font=(self.default_font, 10), foreground="#1a7f37",
-                                     wraplength=560)  # 設置文字換行寬度
-        self.status_label.pack(anchor='w')
-
-        # 模式選擇區
-        mode_frame = ttk.LabelFrame(main_tab, text="操作模式", padding=10)
-        mode_frame.pack(pady=5, padx=20, fill='x')
-
-        # 建立模式選擇的單選按鈕
         self.mode_var = tk.StringVar(value="card")  # 預設為讀卡模式
+        self.page_var = tk.StringVar(value="main")
+        self.stats_text = tk.StringVar()
         
-        # 使用 Frame 來水平排列單選按鈕
-        mode_button_frame = ttk.Frame(mode_frame)
-        mode_button_frame.pack(fill='x', pady=5)
+        # ===== 上方標題列 =====
+        header = tk.Frame(self.root, bg=COLORS['header_bg'], height=60, padx=22)
+        header.pack(fill='x')
+        header.pack_propagate(False)
+        tk.Frame(self.root, bg=COLORS['divider'], height=1).pack(fill='x')
         
-        # 讀卡模式單選按鈕
-        card_radio = ttk.Radiobutton(mode_button_frame, text="讀卡模式", 
-                                    variable=self.mode_var, value="card",
-                                    command=self.on_mode_change)
-        card_radio.pack(side='left', padx=20)
+        tk.Label(header, text="健保卡標籤列印系統", bg=COLORS['header_bg'], fg=COLORS['text'],
+                 font=(f, 15, 'bold')).pack(side='left')
+        tk.Label(header, text="檢驗科抽血櫃台", bg=COLORS['header_bg'], fg=COLORS['faint'],
+                 font=(f, 10)).pack(side='left', padx=(8, 24))
         
-        # 手工模式單選按鈕
-        manual_radio = ttk.Radiobutton(mode_button_frame, text="手工模式", 
-                                      variable=self.mode_var, value="manual",
-                                      command=self.on_mode_change)
-        manual_radio.pack(side='left', padx=20)
+        # 頁面切換
+        Segmented(header, self.page_var, [("main", "主畫面"), ("stats", "今日統計"), ("reprint", "補列印")],
+                  f, command=self.show_page, size=11, container_bg=COLORS['header_bg'],
+                  selected_bg=COLORS['seg_bg'], padx=14, pady=6).pack(side='left')
         
-        # 病人資料顯示區
-        patient_frame = ttk.LabelFrame(main_tab, text="病人基本資料", padding=10)
-        patient_frame.pack(pady=5, padx=20, fill='x')
+        # 讀卡 / 手工模式
+        self.mode_switch = Segmented(header, self.mode_var, [("card", "讀卡模式"), ("manual", "手工模式")],
+                                     f, command=self.on_mode_change, size=10)
+        self.mode_switch.pack(side='right')
         
-        # 建立資料顯示/輸入欄位
+        # 狀態標籤
+        self.status_label = StatusPill(header, self.status_text, f)
+        self.status_label.pack(side='right', padx=(0, 14))
+        
+        # ===== 頁面容器 =====
+        pages = tk.Frame(self.root, bg=COLORS['app_bg'])
+        pages.pack(fill='both', expand=True)
+        pages.rowconfigure(0, weight=1)
+        pages.columnconfigure(0, weight=1)
+        self.pages = {}
+        for name in ("main", "stats", "reprint"):
+            page = tk.Frame(pages, bg=COLORS['app_bg'], padx=22, pady=18)
+            page.grid(row=0, column=0, sticky='nsew')
+            self.pages[name] = page
+        
+        self.create_main_page(self.pages["main"])
+        self.stats_content_created = False
+        self.create_stats_content()
+        self.show_page()
+        
+        # 版本號標籤 - 放在主視窗右下方
+        tk.Label(self.root, text=VERSION_LABEL, bg=COLORS['app_bg'], fg=COLORS['faint'],
+                 font=(f, 8)).place(relx=1.0, rely=1.0, anchor='se', x=-8, y=-2)
+
+    def create_main_page(self, page):
+        """主畫面：左欄病人資料，右欄掃描檢驗單與列印"""
+        f = self.default_font
+        page.columnconfigure(0, weight=0, minsize=380)
+        page.columnconfigure(1, weight=1)
+        page.rowconfigure(0, weight=1)
+        
+        # ===== 左欄：1 病人資料 =====
+        patient_card = Card(page, padding=20)
+        patient_card.grid(row=0, column=0, sticky='nsew', padx=(0, 18))
+        StepHeader(patient_card, 1, "病人資料", f, hint="請核對姓名與生日").pack(fill='x', pady=(0, 10))
+        
         self.patient_chart_no_var = tk.StringVar()
         self.patient_id_var = tk.StringVar()
         self.patient_name_var = tk.StringVar()
@@ -197,118 +192,72 @@ class MedicalCardApp:
         self.patient_dob_var = tk.StringVar()
         self.patient_note_var = tk.StringVar()
         
-        label_font = (self.default_font, 11, "bold")
-        entry_font = (self.default_font, 13)
+        # 姓名（放大顯示，方便核對）
+        self.name_entry = ttk.Entry(patient_card, textvariable=self.patient_name_var,
+                                    font=(f, 24, 'bold'), state='readonly', width=10)
+        self.name_entry.pack(fill='x')
+        self.patient_summary_var = tk.StringVar()
+        tk.Label(patient_card, textvariable=self.patient_summary_var, bg=COLORS['card_bg'], fg=COLORS['muted'],
+                 font=(f, 11), anchor='w').pack(fill='x', pady=(4, 12))
         
-        # 左右兩半等寬：左排（姓名、病歷號、身分證）、右排（性別、生日、備註）從中線開始
-        patient_frame.columnconfigure(0, weight=1, uniform='patient_half')
-        patient_frame.columnconfigure(1, weight=1, uniform='patient_half')
+        fields = tk.Frame(patient_card, bg=COLORS['card_bg'])
+        fields.pack(fill='x')
+        fields.columnconfigure(0, weight=1, uniform='patient_field')
+        fields.columnconfigure(1, weight=1, uniform='patient_field')
         
-        def field_cell(text, row, column):
-            """建立一格「標籤 + 輸入欄」，回傳放輸入欄的框架"""
-            cell = ttk.Frame(patient_frame)
-            cell.grid(row=row, column=column, sticky='w', pady=3)
-            ttk.Label(cell, text=text, anchor='w', font=label_font, width=7).pack(side='left')
-            return cell
+        def field(label_text, variable, row, column, state, columnspan=1):
+            cell = tk.Frame(fields, bg=COLORS['card_bg'])
+            cell.grid(row=row, column=column, columnspan=columnspan, sticky='ew',
+                      padx=(0, 6) if column == 0 and columnspan == 1 else (6, 0) if column == 1 else 0, pady=(0, 10))
+            tk.Label(cell, text=label_text, bg=COLORS['card_bg'], fg=COLORS['muted'], font=(f, 10),
+                     anchor='w').pack(fill='x', pady=(0, 3))
+            entry = ttk.Entry(cell, textvariable=variable, font=(f, 13), state=state, width=8)
+            entry.pack(fill='x')
+            return entry
         
-        entry_width = 14  # 左右兩排的輸入欄寬度一致
-        
-        # 第一列：姓名（放大顯示，方便核對）、性別
-        self.name_entry = ttk.Entry(field_cell("姓名:", 0, 0), textvariable=self.patient_name_var, 
-                                  font=(self.default_font, 15, "bold"), state='readonly',
-                                  width=12)
-        self.name_entry.pack(side='left')
-        self.sex_entry = ttk.Entry(field_cell("性別:", 0, 1), textvariable=self.patient_sex_var, 
-                                 font=entry_font, state='readonly', width=entry_width)
-        self.sex_entry.pack(side='left')
-        
-        # 第二列：病歷號、生日
-        self.chart_no_entry = ttk.Entry(field_cell("病歷號:", 1, 0), textvariable=self.patient_chart_no_var, 
-                                       font=entry_font, state='normal', width=entry_width)
-        self.chart_no_entry.pack(side='left')
-        self.dob_entry = ttk.Entry(field_cell("生日:", 1, 1), textvariable=self.patient_dob_var, 
-                                 font=entry_font, state='readonly', width=entry_width)
-        self.dob_entry.pack(side='left')
-        
-        # 第三列：身分證字號、備註
-        self.id_entry = ttk.Entry(field_cell("身分證:", 2, 0), textvariable=self.patient_id_var, 
-                                font=entry_font, state='readonly', width=entry_width)
-        self.id_entry.pack(side='left')
-        self.note_entry = ttk.Entry(field_cell("備註:", 2, 1), textvariable=self.patient_note_var, 
-                                  font=entry_font, width=entry_width)
-        self.note_entry.pack(side='left')
+        self.chart_no_entry = field("病歷號", self.patient_chart_no_var, 0, 0, 'normal')
+        self.id_entry = field("身分證", self.patient_id_var, 0, 1, 'readonly')
+        self.sex_entry = field("性別", self.patient_sex_var, 1, 0, 'readonly')
+        self.dob_entry = field("生日", self.patient_dob_var, 1, 1, 'readonly')
+        self.note_entry = field("備註（限 10 字）", self.patient_note_var, 2, 0, 'normal', columnspan=2)
         
         # 綁定備註欄位的字數限制
         self.patient_note_var.trace_add('write', self._on_note_change)
         
-        # 檢驗單區：掃描單號條碼、選擇採檢管與張數後加入清單
-        self.create_order_section(main_tab)
+        # 讀卡 / 清除按鈕放在左欄底部
+        left_buttons = tk.Frame(patient_card, bg=COLORS['card_bg'])
+        left_buttons.pack(side='bottom', fill='x')
+        left_buttons.columnconfigure(0, weight=1, uniform='left_button')
+        left_buttons.columnconfigure(1, weight=1, uniform='left_button')
+        self.read_button = ttk.Button(left_buttons, text="讀取健保卡", command=self.start_read_card)
+        self.read_button.grid(row=0, column=0, sticky='ew', padx=(0, 6))
+        ttk.Button(left_buttons, text="清除資料", command=self.clear_data).grid(row=0, column=1, sticky='ew', padx=(6, 0))
         
-        # 列印設定區
-        print_frame = ttk.LabelFrame(main_tab, text="列印設定", padding=10)
-        print_frame.pack(pady=5, padx=20, fill='x')
+        # ===== 右欄：2 掃描檢驗單、3 列印 =====
+        order_card = Card(page, padding=20)
+        order_card.grid(row=0, column=1, sticky='nsew')
+        self.create_order_section(order_card)
         
-        # 標籤機模式選擇區
-        printer_mode_frame = ttk.Frame(print_frame)
-        printer_mode_frame.pack(fill='x')
-        
-        # 建立標籤機模式選擇的單選按鈕
-        self.printer_mode_var = tk.StringVar(value="pdf")  # 預設為PDF模式
-        
-        # 使用 Frame 來水平排列單選按鈕
-        mode_button_frame = ttk.Frame(printer_mode_frame)
-        mode_button_frame.pack(fill='x')
-        
-        # 大標籤機(ZPL模式)單選按鈕
-        zpl_radio = ttk.Radiobutton(mode_button_frame, text="大標籤機(ZPL模式)", 
-                                   variable=self.printer_mode_var, value="zpl")
-        zpl_radio.pack(side='left', padx=20)
-        
-        # 小標籤機(PDF模式)單選按鈕
-        pdf_radio = ttk.Radiobutton(mode_button_frame, text="小標籤機(PDF模式)", 
-                                   variable=self.printer_mode_var, value="pdf")
-        pdf_radio.pack(side='left', padx=20)
-        
-        # 主要按鈕區
-        button_frame = ttk.Frame(main_tab)
-        button_frame.pack(pady=10)
-        
-        # 讀取健保卡按鈕
-        self.read_button = ttk.Button(button_frame, text="讀取健保卡", 
-                                     command=self.start_read_card, width=15)
-        self.read_button.pack(side='left', padx=12, pady=8)
-        
-        # 列印標籤按鈕
-        self.print_button = ttk.Button(button_frame, text="列印全部標籤", 
-                                      command=self.print_labels, width=15, 
-                                      state=tk.DISABLED)
-        self.print_button.pack(side='left', padx=12, pady=8)
-        
-        # 清除資料按鈕
-        clear_button = ttk.Button(button_frame, text="清除資料", 
-                                 command=self.clear_data, width=15)
-        clear_button.pack(side='left', padx=12, pady=8)
-
         # 綁定輸入欄位的變更事件
-        self.patient_chart_no_var.trace_add('write', self._on_data_change)
-        self.patient_id_var.trace_add('write', self._on_data_change)
-        self.patient_name_var.trace_add('write', self._on_data_change)
-        self.patient_dob_var.trace_add('write', self._on_data_change)
-        self.patient_sex_var.trace_add('write', self._on_data_change)
-        
-        # 統計資訊變數
-        self.stats_text = tk.StringVar()
-        
-        # ===== 今日統計頁籤內容 =====
-        # 初始化統計頁面（將在第一次切換時建立內容）
-        self.stats_content_created = False
-        self.create_stats_content()
-        
-        # 版本號標籤 - 放在主視窗右下方
-        version_label = ttk.Label(self.root, text=VERSION_LABEL, 
-                                 font=(self.default_font, 8, "underline"),
-                                 foreground="gray")
-        version_label.place(relx=1.0, rely=1.0, anchor='se', x=-10, y=-10)
+        for var in (self.patient_chart_no_var, self.patient_id_var, self.patient_name_var,
+                    self.patient_dob_var, self.patient_sex_var):
+            var.trace_add('write', self._on_data_change)
+        for var in (self.patient_sex_var, self.patient_dob_var):
+            var.trace_add('write', self._update_patient_summary)
+        self._update_patient_summary()
+
+    def _update_patient_summary(self, *args):
+        """姓名下方的「性別 · 生日」摘要"""
+        parts = [self.patient_sex_var.get().strip(), self.patient_dob_var.get().strip()]
+        self.patient_summary_var.set(" · ".join(p for p in parts if p) or "尚未讀取病人資料")
+
+    def show_page(self):
+        """切換頁面；切到今日統計或補列印時重新載入記錄"""
+        name = self.page_var.get()
+        self.pages[name].tkraise()
+        if name in ("stats", "reprint") and getattr(self, 'stats_content_created', False):
+            logger.info("切換到統計/補列印頁面，重新載入資料")
+            self.refresh_stats_content()
 
     def _load_order_settings(self):
         """從 config.ini 讀取採檢管清單與列印張數設定"""
@@ -330,71 +279,89 @@ class MedicalCardApp:
         self.max_copies = config.getint('標籤設定', 'max_print_count', fallback=10)
         logger.info(f"採檢管清單: {', '.join(self.tube_types)}")
 
-    def create_order_section(self, parent):
-        """建立檢驗單區：掃描單號、選擇採檢管與張數、單號清單"""
+    def create_order_section(self, card):
+        """建立右欄：掃描單號、選擇採檢管與張數、單號清單、列印"""
         self._load_order_settings()
-        self.order_editor = None  # 清單中正在使用的編輯元件
+        f = self.default_font
         
-        order_frame = ttk.LabelFrame(parent, text="檢驗單（掃描單號條碼）", padding=10)
-        order_frame.pack(pady=5, padx=20, fill='both', expand=True)
+        StepHeader(card, 2, "掃描檢驗單", f).pack(fill='x', pady=(0, 12))
         
-        # 輸入列：單號、採檢管、張數、加入
-        input_frame = ttk.Frame(order_frame)
+        # 輸入列：單號、採檢管、張數、加入（標籤在上方）
+        input_frame = tk.Frame(card, bg=COLORS['card_bg'])
         input_frame.pack(fill='x')
+        input_frame.columnconfigure(0, weight=3, uniform='order_input')
+        input_frame.columnconfigure(1, weight=2, uniform='order_input')
         
-        ttk.Label(input_frame, text="單號:").pack(side='left')
+        def caption(text, column):
+            tk.Label(input_frame, text=text, bg=COLORS['card_bg'], fg=COLORS['muted'], font=(f, 10),
+                     anchor='w').grid(row=0, column=column, sticky='w', pady=(0, 3))
+        
+        caption("單號", 0)
         self.order_no_var = tk.StringVar()
-        self.order_no_entry = ttk.Entry(input_frame, textvariable=self.order_no_var, 
-                                        font=(self.default_font, 11), width=13)
-        self.order_no_entry.pack(side='left', padx=(2, 10))
+        self.order_no_entry = ttk.Entry(input_frame, textvariable=self.order_no_var, font=(f, 14), width=10)
+        self.order_no_entry.grid(row=1, column=0, sticky='ew', padx=(0, 12))
         # 條碼掃描器會在單號後送出 Enter，按 Enter 即加入清單
         self.order_no_entry.bind('<Return>', lambda event: self.add_order())
         
-        ttk.Label(input_frame, text="採檢管:").pack(side='left')
+        caption("採檢管", 1)
         self.tube_var = tk.StringVar(value=self.tube_types[0])
         self.tube_combo = ttk.Combobox(input_frame, textvariable=self.tube_var, values=self.tube_types,
-                                       state='readonly', width=12)
-        self.tube_combo.pack(side='left', padx=(2, 10))
+                                       state='readonly', font=(f, 12), width=8)
+        self.tube_combo.grid(row=1, column=1, sticky='ew', padx=(0, 12))
         
-        ttk.Label(input_frame, text="張數:").pack(side='left')
+        caption("張數", 2)
         self.copies_var = tk.IntVar(value=self.default_copies)
         self.copies_spinbox = ttk.Spinbox(input_frame, from_=1, to=self.max_copies, width=3,
-                                          textvariable=self.copies_var)
-        self.copies_spinbox.pack(side='left', padx=(2, 10))
+                                          textvariable=self.copies_var, font=(f, 12))
+        self.copies_spinbox.grid(row=1, column=2, sticky='ew', padx=(0, 12))
         self.copies_spinbox.bind('<Return>', lambda event: self.add_order())
         
-        ttk.Button(input_frame, text="加入", command=self.add_order, width=8).pack(side='left')
+        ttk.Button(input_frame, text="＋ 加入", command=self.add_order, width=8).grid(row=1, column=3, sticky='ns')
+        
+        # ===== 3 列印（放在卡片底部）=====
+        print_bar = tk.Frame(card, bg=COLORS['card_bg'])
+        print_bar.pack(side='bottom', fill='x')
+        tk.Frame(print_bar, bg=COLORS['row_border'], height=1).pack(fill='x', pady=(0, 14))
+        bar = tk.Frame(print_bar, bg=COLORS['card_bg'])
+        bar.pack(fill='x')
+        StepHeader(bar, 3, "列印", f).pack(side='left')
+        
+        self.printer_mode_var = tk.StringVar(value="pdf")  # 預設為PDF模式
+        Segmented(bar, self.printer_mode_var, [("zpl", "大標籤機 (ZPL)"), ("pdf", "小標籤機 (PDF)")],
+                  f).pack(side='left', padx=(18, 0))
+        
+        self.print_button = ttk.Button(bar, text="🖨  列印全部標籤", command=self.print_labels,
+                                       state=tk.DISABLED)
+        self.print_button.pack(side='right', ipadx=10)
+        
+        totals = tk.Frame(bar, bg=COLORS['card_bg'])
+        totals.pack(side='right', padx=(0, 18))
+        self.order_count_var = tk.StringVar()
+        self.label_count_var = tk.StringVar()
+        tk.Label(totals, textvariable=self.order_count_var, bg=COLORS['card_bg'], fg=COLORS['faint'],
+                 font=(f, 10), anchor='e').pack(fill='x')
+        tk.Label(totals, textvariable=self.label_count_var, bg=COLORS['card_bg'], fg=COLORS['text'],
+                 font=(f, 14, 'bold'), anchor='e').pack(fill='x')
+        
+        # 提示文字
+        self.order_summary_var = tk.StringVar(value="雙擊採檢管或張數即可修改，按 ✕ 刪除")
+        tk.Label(card, textvariable=self.order_summary_var, bg=COLORS['card_bg'], fg=COLORS['faint'],
+                 font=(f, 10), anchor='w').pack(side='bottom', fill='x', pady=(8, 12))
         
         # 單號清單
-        tree_frame = ttk.Frame(order_frame)
-        tree_frame.pack(fill='both', expand=True, pady=(8, 5))
-        
-        self.order_tree = ttk.Treeview(tree_frame, columns=('order_no', 'tube', 'copies'),
-                                       show='headings', selectmode='extended', height=5)
-        # 標題與內容一律靠左，每欄第一個字上下對齊
-        self.order_tree.heading('order_no', text='單號', anchor='w')
-        self.order_tree.heading('tube', text='採檢管', anchor='w')
-        self.order_tree.heading('copies', text='張數', anchor='w')
-        self.order_tree.column('order_no', width=200, anchor='w')
-        self.order_tree.column('tube', width=200, anchor='w')
-        self.order_tree.column('copies', width=80, anchor='w')
-        
-        order_scrollbar = ttk.Scrollbar(tree_frame, orient='vertical', command=self.order_tree.yview)
-        self.order_tree.configure(yscrollcommand=order_scrollbar.set)
-        self.order_tree.pack(side='left', fill='both', expand=True)
-        order_scrollbar.pack(side='right', fill='y')
-        
-        self.order_tree.bind('<Double-1>', self._on_order_double_click)
+        self.order_tree = OrderList(card, self.tube_types, self.max_copies, f,
+                                    on_change=self._on_order_list_edited,
+                                    on_error=lambda msg: messagebox.showwarning("張數錯誤", msg))
+        self.order_tree.pack(fill='both', expand=True, pady=(16, 0))
         self.order_tree.bind('<Delete>', lambda event: self.delete_selected_orders())
         
-        # 清單下方：刪除按鈕與提示
-        bottom_frame = ttk.Frame(order_frame)
-        bottom_frame.pack(fill='x')
-        ttk.Button(bottom_frame, text="刪除選取", command=self.delete_selected_orders,
-                   width=10).pack(side='left')
-        self.order_summary_var = tk.StringVar()
-        ttk.Label(bottom_frame, textvariable=self.order_summary_var, foreground="gray").pack(side='right')
-        
+        self._on_orders_changed()
+
+    def _on_order_list_edited(self, edited=None):
+        """清單中的單號被修改或刪除"""
+        if edited:
+            item_id, values = edited
+            logger.info(f"修改單號 {values[0]}: 採檢管 {values[1]}, 張數 {values[2]}")
         self._on_orders_changed()
 
     def _get_orders(self):
@@ -409,7 +376,8 @@ class MedicalCardApp:
         """清單變更後更新提示文字與列印按鈕狀態"""
         orders = self._get_orders()
         total_labels = sum(o["copies"] for o in orders)
-        self.order_summary_var.set(f"雙擊採檢管或張數即可修改｜共 {len(orders)} 筆，將印 {total_labels} 張")
+        self.order_count_var.set(f"共 {len(orders)} 筆")
+        self.label_count_var.set(f"將印 {total_labels} 張")
         self._update_print_button_state()
 
     def _update_print_button_state(self):
@@ -492,217 +460,111 @@ class MedicalCardApp:
 
     def _close_order_editor(self):
         """關閉清單中的編輯元件"""
-        if self.order_editor is not None:
-            self.order_editor.destroy()
-            self.order_editor = None
-
-    def _on_order_double_click(self, event):
-        """雙擊清單的採檢管或張數欄位時，原地顯示下拉選單或數字欄位"""
-        self._close_order_editor()
-        if self.order_tree.identify_region(event.x, event.y) != 'cell':
-            return
-        item_id = self.order_tree.identify_row(event.y)
-        column = self.order_tree.identify_column(event.x)  # '#1' 單號, '#2' 採檢管, '#3' 張數
-        if not item_id or column not in ('#2', '#3'):
-            return
-        bbox = self.order_tree.bbox(item_id, column)
-        if not bbox:
-            return
-        x, y, width, height = bbox
-        values = list(self.order_tree.item(item_id, 'values'))
-        
-        if column == '#2':
-            editor = ttk.Combobox(self.order_tree, values=self.tube_types, state='readonly')
-            editor.set(values[1])
-        else:
-            editor = ttk.Spinbox(self.order_tree, from_=1, to=self.max_copies)
-            editor.set(values[2])
-        self.order_editor = editor
-        editor.place(x=x, y=y, width=width, height=height)
-        editor.focus_set()
-        
-        def commit(event=None):
-            if self.order_editor is not editor:
-                return
-            new_value = editor.get()
-            if column == '#2':
-                values[1] = new_value
-            else:
-                copies = self._parse_copies(new_value)
-                if copies is None:
-                    self._close_order_editor()
-                    messagebox.showwarning("張數錯誤", f"張數必須為 1-{self.max_copies} 之間的整數")
-                    return
-                values[2] = copies
-            self.order_tree.item(item_id, values=values)
-            logger.info(f"修改單號 {values[0]}: 採檢管 {values[1]}, 張數 {values[2]}")
-            self._close_order_editor()
-            self._on_orders_changed()
-        
-        def on_focus_out(event):
-            # 下拉選單展開時焦點會移到選單上，這時不要關閉
-            def check():
-                focus = str(self.root.tk.call('focus'))
-                if self.order_editor is editor and not focus.startswith(str(editor)):
-                    commit()
-            self.root.after(100, check)
-        
-        editor.bind('<Return>', commit)
-        editor.bind('<Escape>', lambda event: self._close_order_editor())
-        editor.bind('<FocusOut>', on_focus_out)
-        if column == '#2':
-            editor.bind('<<ComboboxSelected>>', commit)
-            def post_dropdown():
-                try:
-                    editor.tk.call('ttk::combobox::Post', editor)  # 直接展開選單
-                except tk.TclError:
-                    pass
-            editor.after(10, post_dropdown)
-        else:
-            editor.selection_range(0, tk.END)
-
-    def on_tab_changed(self, event):
-        """分頁切換事件處理器"""
-        try:
-            # 取得當前選中的分頁索引
-            selected_tab = self.tab_control.select()
-            tab_index = self.tab_control.index(selected_tab)
-            
-            # 如果切換到統計頁面（索引為1），重新載入統計資料
-            if tab_index == 1:
-                logger.info("切換到統計頁面，重新載入資料")
-                self.refresh_stats_content()
-                
-        except Exception as e:
-            logger.warning(f"分頁切換事件處理失敗: {e}")
+        self.order_tree.close_editor()
 
     def create_stats_content(self):
-        """建立統計頁面內容"""
+        """建立今日統計與補列印頁面"""
         if self.stats_content_created:
             return
-            
-        # 主框架
-        self.stats_main_frame = ttk.Frame(self.stats_tab, padding=20)
-        self.stats_main_frame.pack(fill='both', expand=True)
+        f = self.default_font
         
-        # 統計標題
-        stats_title = ttk.Label(self.stats_main_frame, text="今日統計資訊", 
-                               font=(self.default_font, 14, "bold"))
-        stats_title.pack(pady=(10, 20))
+        # ===== 今日統計 =====
+        stats_card = Card(self.pages["stats"], padding=20)
+        stats_card.pack(fill='both', expand=True)
+        title_row = tk.Frame(stats_card, bg=COLORS['card_bg'])
+        title_row.pack(fill='x', pady=(0, 14))
+        tk.Label(title_row, text="今日統計", bg=COLORS['card_bg'], fg=COLORS['text'],
+                 font=(f, 14, 'bold')).pack(side='left')
+        ttk.Button(title_row, text="匯出完整資料", command=self.export_today_complete_data).pack(side='right')
         
-        # 顯示簡易統計資訊
-        self.stats_info_frame = ttk.LabelFrame(self.stats_main_frame, text="統計摘要", padding=15)
-        self.stats_info_frame.pack(fill='x', pady=10)
+        tiles = tk.Frame(stats_card, bg=COLORS['card_bg'])
+        tiles.pack(fill='x', pady=(0, 16))
+        self.stat_vars = {}
+        for index, (key, text) in enumerate((("total_reads", "讀取次數"), ("total_prints", "列印筆數"),
+                                             ("total_labels", "列印標籤張數"))):
+            tile = tk.Frame(tiles, bg=COLORS['table_head_bg'], highlightthickness=1,
+                            highlightbackground='#eef0f3', padx=16, pady=10)
+            tile.grid(row=0, column=index, sticky='ew', padx=(0 if index == 0 else 12, 0))
+            tiles.columnconfigure(index, weight=1, uniform='stat_tile')
+            tk.Label(tile, text=text, bg=COLORS['table_head_bg'], fg=COLORS['muted'], font=(f, 10),
+                     anchor='w').pack(fill='x')
+            var = tk.StringVar(value="0")
+            tk.Label(tile, textvariable=var, bg=COLORS['table_head_bg'], fg=COLORS['text'], font=(f, 22, 'bold'),
+                     anchor='w').pack(fill='x')
+            self.stat_vars[key] = var
         
-        # 顯示統計資訊
-        self.stats_label = ttk.Label(self.stats_info_frame, textvariable=self.stats_text, 
-                                    font=(self.default_font, 12))
-        self.stats_label.pack(pady=15)
+        self.stats_tree, self.stats_tree_data = self._create_records_table(stats_card, 'browse')
         
-        # 詳細統計資訊區
-        self.details_frame = ttk.LabelFrame(self.stats_main_frame, text="詳細資訊", padding=15)
-        self.details_frame.pack(fill='both', expand=True, pady=15)
-        
-        # 操作按鈕區
-        stats_button_frame = ttk.Frame(self.stats_main_frame)
-        stats_button_frame.pack(pady=15, fill='x')
-        
-        # 建立內部框架來包裝按鈕（用於居中）
-        button_inner_frame = ttk.Frame(stats_button_frame)
-        button_inner_frame.pack(anchor='center', pady=10)
-        
-        # 補列印標籤按鈕
-        reprint_button = ttk.Button(button_inner_frame, text="補列印標籤", 
-                                   command=self.reprint_selected_labels, width=20)
-        reprint_button.pack(side='left', padx=10)
-        
-        # 匯出完整資料按鈕
-        def export_complete_data():
-            self.export_today_complete_data()
-            
-        export_button = ttk.Button(button_inner_frame, text="匯出完整資料", 
-                                  command=export_complete_data, width=20)
-        export_button.pack(side='left', padx=10)
+        # ===== 補列印 =====
+        reprint_card = Card(self.pages["reprint"], padding=20)
+        reprint_card.pack(fill='both', expand=True)
+        title_row = tk.Frame(reprint_card, bg=COLORS['card_bg'])
+        title_row.pack(fill='x', pady=(0, 6))
+        tk.Label(title_row, text="補列印", bg=COLORS['card_bg'], fg=COLORS['text'],
+                 font=(f, 14, 'bold')).pack(side='left')
+        reprint_button = ttk.Button(title_row, text="🖨  補列印選取的記錄", command=self.reprint_selected_labels)
+        reprint_button.pack(side='right')
+        tk.Label(reprint_card, text="選取今日的列印記錄（可按住 Ctrl 或 Shift 多選），每筆依原本的張數補印，"
+                 "標籤機依主畫面的設定。", bg=COLORS['card_bg'], fg=COLORS['muted'], font=(f, 10),
+                 anchor='w').pack(fill='x', pady=(0, 14))
+        self.records_tree, self.records_data = self._create_records_table(reprint_card, 'extended')
         
         self.stats_content_created = True
         
         # 初始載入資料
         self.refresh_stats_content()
 
+    def _create_records_table(self, parent, selectmode):
+        """建立今日列印記錄表格，回傳 (Treeview, 對應記錄的字典)"""
+        tree_frame = tk.Frame(parent, bg=COLORS['card_bg'])
+        tree_frame.pack(fill='both', expand=True)
+        columns = ('序號', '單號', '採檢管', '病歷號', '身分證字號', '姓名', '生日', '列印時間', '備註', '列印張數')
+        tree = ttk.Treeview(tree_frame, columns=columns, show='headings', selectmode=selectmode)
+        widths = (50, 120, 120, 80, 110, 80, 90, 150, 90, 70)
+        for col, width in zip(columns, widths):
+            tree.heading(col, text=col, anchor='w')
+            tree.column(col, width=width, anchor='w')
+        scrollbar = ttk.Scrollbar(tree_frame, orient='vertical', command=tree.yview)
+        tree.configure(yscrollcommand=scrollbar.set)
+        tree.pack(side='left', fill='both', expand=True)
+        scrollbar.pack(side='right', fill='y')
+        return tree, {}
+
     def refresh_stats_content(self):
-        """重新載入統計頁面內容"""
+        """重新載入今日統計與補列印頁面的記錄"""
         try:
-            # 更新統計摘要
             self.update_statistics()
-            
-            # 清除詳細資訊區的舊內容
-            for widget in self.details_frame.winfo_children():
-                widget.destroy()
-            
-            # 取得最新統計資料
-            stats = self.record_manager.get_statistics()
             records = self.record_manager.get_today_records()
-            
-            # 建立表格式顯示（使用 Treeview）
-            tree_frame = ttk.Frame(self.details_frame)
-            tree_frame.pack(fill='both', expand=True)
-            
-            columns = ('序號', '單號', '採檢管', '病歷號', '身分證字號', '姓名', '生日', '列印時間', '備註', '列印張數')
-            self.records_tree = ttk.Treeview(tree_frame, columns=columns, show='headings', 
-                                             selectmode='extended', height=15)
-            
-            for col in columns:
-                self.records_tree.heading(col, text=col)
-            
-            self.records_tree.column('序號', width=50, anchor='center')
-            self.records_tree.column('單號', width=120, anchor='center')
-            self.records_tree.column('採檢管', width=110, anchor='center')
-            self.records_tree.column('病歷號', width=80, anchor='center')
-            self.records_tree.column('身分證字號', width=110, anchor='center')
-            self.records_tree.column('姓名', width=80, anchor='center')
-            self.records_tree.column('生日', width=100, anchor='center')
-            self.records_tree.column('列印時間', width=150, anchor='center')
-            self.records_tree.column('備註', width=100, anchor='center')
-            self.records_tree.column('列印張數', width=80, anchor='center')
-            
-            # 顯示列印記錄於 Treeview
             print_records = [r for r in records if r.get('操作類型') == '列印']
-            self.records_data = {}
             
-            if print_records:
-                for i, record in enumerate(print_records, 1):
-                    values = (
-                        i,
-                        record.get('單號') or '',
-                        record.get('採檢管') or '',
-                        record.get('病歷號', '')[:10],
-                        record.get('身分證字號', '')[:12],
-                        record.get('姓名', '')[:8],
-                        record.get('出生年月日', '')[:12],
-                        record.get('時間戳記', '')[:19],
-                        record.get('備註', '')[:10],
-                        record.get('列印張數', '1')
-                    )
-                    item_id = self.records_tree.insert('', 'end', values=values)
-                    self.records_data[item_id] = record
-            else:
-                empty_id = self.records_tree.insert('', 'end', values=("—", "今日尚無列印記錄", "", "", "", "", "", "", "", ""))
-                self.records_data[empty_id] = None
-            
-            # 建立捲軸
-            scrollbar = ttk.Scrollbar(tree_frame, orient='vertical', command=self.records_tree.yview)
-            self.records_tree.configure(yscrollcommand=scrollbar.set)
-            
-            self.records_tree.pack(side='left', fill='both', expand=True)
-            scrollbar.pack(side='right', fill='y')
+            for tree, data in ((self.stats_tree, self.stats_tree_data), (self.records_tree, self.records_data)):
+                tree.delete(*tree.get_children())
+                data.clear()
+                if print_records:
+                    for i, record in enumerate(print_records, 1):
+                        values = (
+                            i,
+                            record.get('單號') or '',
+                            record.get('採檢管') or '',
+                            record.get('病歷號', '')[:10],
+                            record.get('身分證字號', '')[:12],
+                            record.get('姓名', '')[:8],
+                            record.get('出生年月日', '')[:12],
+                            record.get('時間戳記', '')[:19],
+                            record.get('備註', '')[:10],
+                            record.get('列印張數', '1')
+                        )
+                        item_id = tree.insert('', 'end', values=values)
+                        data[item_id] = record
+                else:
+                    empty_id = tree.insert('', 'end', values=("—", "今日尚無列印記錄", "", "", "", "", "", "", "", ""))
+                    data[empty_id] = None
             
             logger.info(f"統計頁面已更新，共 {len(records)} 筆記錄")
             
         except Exception as e:
             logger.error(f"重新載入統計內容失敗: {e}")
-            error_label = ttk.Label(self.details_frame, text=f"載入統計資料失敗: {e}", 
-                                  foreground="red", font=(self.default_font, 10))
-            error_label.pack(pady=20)
+            self.status_text.set(f"載入統計資料失敗: {e}")
 
     def start_read_card(self):
         """開始讀取健保卡"""
@@ -1313,6 +1175,8 @@ class MedicalCardApp:
             stats = self.record_manager.get_statistics()
             stats_text = f"今日: 讀取 {stats['total_reads']} 次 | 列印 {stats['total_prints']} 次 | 共 {stats['total_labels']} 張標籤"
             self.stats_text.set(stats_text)
+            for key, var in getattr(self, 'stat_vars', {}).items():
+                var.set(str(stats[key]))
         except Exception as e:
             self.stats_text.set("統計資訊載入失敗")
             logger.warning(f"更新統計失敗: {e}")
