@@ -388,7 +388,7 @@ class PrintManager:
             'id_line': "    ".join(p for p in [patient_id, dob] if p),
             'tube_line': clean(patient_data.get('tube')),
             # 備註固定印在標籤最下方一列，沒填就留白
-            'note_line': f"備註：{note}" if note else "",
+            'note_line': note,
         }
 
     def _generate_label_pdf(self, patient_data, filename):
