@@ -379,7 +379,7 @@ class PrintManager:
         dob = clean(patient_data.get('dob')).replace('/', '-')
         
         name_parts = [clean(patient_data.get('name')), clean(patient_data.get('sex')), chart_no]
-        tube_parts = [clean(patient_data.get('tube')), clean(patient_data.get('note'))]
+        note = clean(patient_data.get('note'))
         
         print_time = datetime.datetime.now().strftime("%Y/%m/%d %H:%M")
         
@@ -389,8 +389,10 @@ class PrintManager:
             'order_text': barcode_value if self.use_barcode else order_no,
             'name_line': "   ".join(p for p in name_parts if p),
             'id_line': "    ".join(p for p in [patient_id, dob] if p),
-            'tube_line': "  ".join(p for p in tube_parts if p),
+            'tube_line': clean(patient_data.get('tube')),
             'time_line': f"列印時間：{print_time}",
+            # 備註固定印在標籤最下方一列，沒填就留白
+            'note_line': f"備註：{note}" if note else "",
         }
 
     def _generate_label_pdf(self, patient_data, filename):
@@ -448,8 +450,11 @@ class PrintManager:
             draw_line(content['name_line'], 17.4 * mm, bold_font, 12)
             # 4~6. 身分證字號 生日、採檢管、列印時間（沒有採檢管時，下一行往上移）
             lower_lines = [t for t in (content['id_line'], content['tube_line'], content['time_line']) if t]
-            for text, baseline in zip(lower_lines, (21.6 * mm, 25.6 * mm, 29.6 * mm)):
+            for text, baseline in zip(lower_lines, (21.2 * mm, 24.9 * mm, 28.6 * mm)):
                 draw_line(text, baseline, regular_font, 9)
+            # 7. 備註（固定在最下方一列）
+            if content['note_line']:
+                draw_line(content['note_line'], 32.3 * mm, regular_font, 9)
 
             c.showPage()
             c.save()
@@ -468,7 +473,7 @@ class PrintManager:
             lines = []
             if self.use_barcode and content['barcode_value']:
                 lines.append(f"||||||||||||||||||||||||| (條碼-{content['barcode_value']})")
-            for key in ('order_text', 'name_line', 'id_line', 'tube_line', 'time_line'):
+            for key in ('order_text', 'name_line', 'id_line', 'tube_line', 'time_line', 'note_line'):
                 if content[key]:
                     lines.append(content[key])
             
@@ -517,8 +522,10 @@ class PrintManager:
             lower_lines = [(name, text) for name, text in (("LBLID", content['id_line']),
                                                            ("LBLTUBE", content['tube_line']),
                                                            ("LBLTIME", content['time_line'])) if text]
-            for (item_name, text), y_pos in zip(lower_lines, (148, 180, 212)):
+            for (item_name, text), y_pos in zip(lower_lines, (142, 172, 202)):
                 text_lines.append((item_name, text, y_pos, 25, False, False))
+            # 備註固定在最下方一列（沒填就留白）
+            text_lines.append(("LBLNOTE", content['note_line'], 232, 25, False, False))
             
             for item_name, text, y_pos, font_size, bold, center in text_lines:
                 if not text:
