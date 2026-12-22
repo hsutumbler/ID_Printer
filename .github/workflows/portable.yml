@@ -16,8 +16,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: x64, python: x64 }
-          - { arch: x32, python: x86 }
+          - { arch: x64, python: x64, version: "3.12.10" }
+          - { arch: x32, python: x86, version: "3.12.10" }
+          # Python 3.8 是最後支援 Windows 7 的版本
+          - { arch: win7, python: x86, version: "3.8.10" }
     env:
       PYTHONUTF8: "1"
       BUILD_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -25,11 +27,21 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12.10"
+          python-version: ${{ matrix.version }}
           architecture: ${{ matrix.python }}
 
       - name: 打包
         run: python packaging/build_portable.py dist
+
+      - name: 準備 Windows 7 測試（字型檔名、內附檔案的系統需求）
+        if: matrix.arch == 'win7'
+        shell: pwsh
+        run: |
+          pip install -q fonttools
+          python -c "from fontTools.ttLib import TTCollection as C; [C(f'C:/Windows/Fonts/{n}.ttc').fonts[0].save(f'C:/Windows/Fonts/{n}.ttf') for n in ('msjh', 'msjhbd')]"
+          $u = "dist\ID_Printer_win7\python\ucrtbase.dll"
+          (Get-Item $u).VersionInfo.FileVersion
+          objdump -p $u | Select-String "DLL Name|subsystem|SubsystemVersion|OSystem"
 
       - name: 測試套件、DLL 與送印
         shell: pwsh

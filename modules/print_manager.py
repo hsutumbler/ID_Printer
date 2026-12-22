@@ -160,7 +160,9 @@ class PrintManager:
             # 優先使用標準微軟正黑體，如果找不到則嘗試粗體版本
             font_paths = [
                 "C:/Windows/Fonts/msjh.ttc",   # 微軟正黑體（標準版）
+                "C:/Windows/Fonts/msjh.ttf",   # Windows 7 的檔名
                 "C:/Windows/Fonts/msjhbd.ttc", # 微軟正黑體（粗體版，備用）
+                "C:/Windows/Fonts/msjhbd.ttf", # Windows 7 的檔名
             ]
             
             for font_path in font_paths:
@@ -199,6 +201,8 @@ class PrintManager:
             
             # 粗體字型（姓名列使用），找不到時使用一般字型
             bold_path = "C:/Windows/Fonts/msjhbd.ttc"
+            if not os.path.exists(bold_path):
+                bold_path = "C:/Windows/Fonts/msjhbd.ttf"  # Windows 7 的檔名
             if os.path.exists(bold_path):
                 try:
                     pdfmetrics.registerFont(TTFont('ChineseFontBold', bold_path))
@@ -216,7 +220,9 @@ class PrintManager:
             # 優先使用標準微軟正黑體，如果找不到則嘗試粗體版本
             font_paths = [
                 "C:/Windows/Fonts/msjh.ttc",   # 微軟正黑體（標準版）
+                "C:/Windows/Fonts/msjh.ttf",   # Windows 7 的檔名
                 "C:/Windows/Fonts/msjhbd.ttc", # 微軟正黑體（粗體版，備用）
+                "C:/Windows/Fonts/msjhbd.ttf", # Windows 7 的檔名
             ]
             
             for font_path in font_paths:
@@ -238,6 +244,8 @@ class PrintManager:
             
             # 粗體字型（姓名列使用），找不到時使用一般字型
             bold_path = "C:/Windows/Fonts/msjhbd.ttc"
+            if not os.path.exists(bold_path):
+                bold_path = "C:/Windows/Fonts/msjhbd.ttf"  # Windows 7 的檔名
             if os.path.exists(bold_path):
                 try:
                     ImageFont.truetype(bold_path, self.zpl_chinese_font_size)

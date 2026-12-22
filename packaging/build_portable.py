@@ -2,6 +2,7 @@
 
 用法: python packaging/build_portable.py <輸出目錄>
 Python 是 64 位元就產生 x64 版，是 32 位元就產生 x32 版。
+32 位元的 Python 3.8（最後支援 Windows 7 的版本）會產生 win7 版。
 """
 import os
 import shutil
@@ -12,7 +13,8 @@ import zipfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-ARCH = "x64" if struct.calcsize("P") == 8 else "x32"
+WIN7 = sys.version_info[:2] == (3, 8)
+ARCH = "win7" if WIN7 else "x64" if struct.calcsize("P") == 8 else "x32"
 NAME = f"ID_Printer_{ARCH}"
 
 LAUNCHER = """@echo off
@@ -35,7 +37,28 @@ echo 程式已結束。如果有錯誤訊息，請把這個畫面截圖。
 pause
 """
 
+# Windows 7 的批次檔不能穩定使用 UTF-8（chcp 65001），改存成繁體中文 Windows 的 Big5
+WIN7_LAUNCHER = """@echo off
+cd /d "%~dp0"
+if not exist "python\\pythonw.exe" (
+  echo 找不到 python 資料夾。請先把整個 zip 解壓縮，再執行這個檔案。
+  pause
+  exit /b 1
+)
+"python\\python.exe" -E -s -c "import _ctypes, _tkinter"
+if errorlevel 1 (
+  echo.
+  echo 這台電腦缺少必要的 Windows 7 更新，程式無法啟動。
+  echo 請聯絡資訊室安裝 Service Pack 1 和 KB3063858。
+  pause
+  exit /b 1
+)
+start "" "python\\pythonw.exe" -E -s main.py
+"""
+
 CARD_NOTE = {
+    "win7": "這是 Windows 7 專用的 32 位元版，32 和 64 位元的 Windows 7 都能用，可以載入健保卡 DLL。\n"
+            "電腦需要先有 Service Pack 1 和 KB3063858（或較舊的 KB2533623）更新。",
     "x32": "這是 32 位元版，可以載入健保卡 DLL。櫃台要讀健保卡請用這一版。",
     "x64": "這是 64 位元版，不能讀健保卡，因為健保卡 DLL（CsHis.dll）是 32 位元。\n"
            "手工輸入、列印標籤和今日記錄都可以使用。要讀健保卡請改用 ID_Printer_x32。",
@@ -87,6 +110,17 @@ def copy_python(dest):
     shutil.copytree(src, dest, ignore=ignore)
 
 
+def copy_ucrt(dest):
+    """附上 Windows 7 沒有內建的 C 執行階段（Windows SDK 提供的可轉散發檔案）"""
+    kits = Path(os.environ["ProgramFiles(x86)"]) / "Windows Kits" / "10" / "Redist"
+    folders = sorted(kits.glob("10.*/ucrt/DLLs/x86"))
+    if not folders:
+        raise SystemExit(f"找不到 Windows SDK 的 ucrt 檔案: {kits}")
+    print("UCRT:", folders[0])
+    for dll in folders[0].glob("*.dll"):
+        shutil.copy2(dll, dest)
+
+
 def main():
     out = Path(sys.argv[1]).resolve()
     app = out / NAME
@@ -98,9 +132,12 @@ def main():
     subprocess.run(
         [sys.executable, "-m", "pip", "install", "--only-binary", ":all:", "--no-compile",
          "--target", str(app / "python" / "Lib" / "site-packages"),
-         "-r", str(REPO / "packaging" / "requirements-portable.txt")],
+         "-r", str(REPO / "packaging" / ("requirements-win7.txt" if WIN7 else "requirements-portable.txt"))],
         check=True,
     )
+
+    if WIN7:
+        copy_ucrt(app / "python")
 
     shutil.copy2(REPO / "main.py", app)
     shutil.copy2(REPO / "config.ini", app)
@@ -108,9 +145,15 @@ def main():
     shutil.copytree(REPO / "DLL", app / "DLL")
 
     commit = os.environ.get("BUILD_COMMIT", "local")[:7]
-    write_text(app / "ID_Printer.bat", LAUNCHER)
-    write_text(app / "ID_Printer_debug.bat", DEBUG_LAUNCHER)
-    write_text(app / "使用說明.txt",
+    if WIN7:
+        write_text(app / "ID_Printer.bat", WIN7_LAUNCHER, "cp950")
+        write_text(app / "ID_Printer_debug.bat",
+                   DEBUG_LAUNCHER.replace("chcp 65001 >nul\n", ""), "cp950")
+    else:
+        write_text(app / "ID_Printer.bat", LAUNCHER)
+        write_text(app / "ID_Printer_debug.bat", DEBUG_LAUNCHER)
+    # Windows 7 內建的解壓縮不支援中文檔名
+    write_text(app / ("README.txt" if WIN7 else "使用說明.txt"),
                README.format(arch=ARCH, commit=commit, note=CARD_NOTE[ARCH]), "utf-8-sig")
 
     zip_path = out / f"{NAME}.zip"

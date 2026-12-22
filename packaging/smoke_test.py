@@ -41,7 +41,16 @@ patient = {
     "id": "A123456789", "name": "測試病人", "dob": "1978/07/23", "sex": "男", "chart_no": "1161",
     "order_no": "DLO1234567", "tube": "04黃頭管(SST)", "note": "測試備註",
 }
+is_win7_build = sys.version_info[:2] == (3, 8)
+if is_win7_build:
+    # Windows 7 的微軟正黑體是 .ttf，假裝沒有 .ttc 來測試
+    real_exists = os.path.exists
+    os.path.exists = lambda p: not str(p).lower().endswith(".ttc") and real_exists(p)
 pm = PrintManager()
+assert pm.font_registered and pm.zpl_chinese_font_path, "找不到中文字型"
+if is_win7_build:
+    assert pm.zpl_chinese_font_path.endswith("msjh.ttf"), pm.zpl_chinese_font_path
+    assert pm.zpl_bold_font_path.endswith("msjhbd.ttf"), pm.zpl_bold_font_path
 pdf = os.path.join(tempfile.gettempdir(), "smoke.pdf")
 pm._generate_label_pdf(patient, pdf)
 assert open(pdf, "rb").read(5) == b"%PDF-"

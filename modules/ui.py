@@ -4,6 +4,7 @@ from tkinter import ttk, messagebox, font
 import configparser
 import datetime
 import os
+import sys
 from .logger import logger
 from .card_reader import CardReader, CardReaderError
 from .data_processor import DataProcessor, DataProcessingError
@@ -12,6 +13,12 @@ from .record_manager import RecordManager, RecordManagerError
 from .version import APP_TITLE, VERSION_LABEL
 from . import theme
 from .widgets import COLORS, Card, StepHeader, Segmented, StatusPill, OrderList, resolve_tube_color, NO_TUBE
+
+# Windows 7 的字型沒有印表機圖示，會顯示成方框，所以只在較新的系統顯示
+if sys.platform == 'win32' and sys.getwindowsversion() < (6, 2):
+    PRINT_ICON = ""
+else:
+    PRINT_ICON = "🖨  "
 
 class MedicalCardApp:
     def __init__(self, root, dll_path=None):
@@ -344,7 +351,7 @@ class MedicalCardApp:
         # 一律使用大標籤機（ZPL）列印
         self.printer_mode_var = tk.StringVar(value="zpl")
         
-        self.print_button = ttk.Button(bar, text="🖨  列印標籤", command=self.print_labels,
+        self.print_button = ttk.Button(bar, text=f"{PRINT_ICON}列印標籤", command=self.print_labels,
                                        state=tk.DISABLED)
         self.print_button.pack(side='right', ipadx=10)
         
@@ -529,7 +536,7 @@ class MedicalCardApp:
         # 匯出與列印按鈕放在右下角（需在表格之前 pack 才能保留底部空間）
         bottom = tk.Frame(stats_card, bg=COLORS['card_bg'])
         bottom.pack(side='bottom', fill='x', pady=(14, 0))
-        ttk.Button(bottom, text="🖨  列印", command=self.reprint_selected_labels, width=8).pack(side='right')
+        ttk.Button(bottom, text=f"{PRINT_ICON}列印", command=self.reprint_selected_labels, width=8).pack(side='right')
         ttk.Button(bottom, text="匯出", command=self.export_today_complete_data, width=8).pack(side='right', padx=(0, 12))
         
         self.records_tree, self.records_data = self._create_records_table(stats_card, 'browse')
@@ -968,7 +975,7 @@ class MedicalCardApp:
         
         buttons = tk.Frame(body, bg=bg)
         buttons.pack(fill='x', pady=(20, 0))
-        ok_button = ttk.Button(buttons, text="🖨  列印", command=on_ok, width=8)
+        ok_button = ttk.Button(buttons, text=f"{PRINT_ICON}列印", command=on_ok, width=8)
         ok_button.configure(style=self.print_button.cget('style'))  # 和「列印標籤」同樣的深色主要按鈕
         ok_button.pack(side='right')
         cancel_button = ttk.Button(buttons, text="取消", command=dialog.destroy, width=8)
