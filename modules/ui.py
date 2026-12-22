@@ -523,22 +523,16 @@ class MedicalCardApp:
                      anchor='w').pack(fill='x')
             self.stat_vars[key] = var
         
-        tk.Label(stats_card, text="補印：選取記錄（可按住 Ctrl 或 Shift 多選），填好張數後按「列印」，每筆都印這個張數。",
+        tk.Label(stats_card, text="補印：選取一筆記錄後按「列印」，再輸入要補印的張數。",
                  bg=COLORS['card_bg'], fg=COLORS['muted'], font=(f, 10), anchor='w').pack(fill='x', pady=(0, 8))
         
         # 匯出與列印按鈕放在右下角（需在表格之前 pack 才能保留底部空間）
         bottom = tk.Frame(stats_card, bg=COLORS['card_bg'])
         bottom.pack(side='bottom', fill='x', pady=(14, 0))
         ttk.Button(bottom, text="🖨  列印", command=self.reprint_selected_labels, width=8).pack(side='right')
-        # 補印張數（每筆都印這個張數，不照原本的張數）
-        self.reprint_copies_var = tk.StringVar(value="1")
-        ttk.Spinbox(bottom, from_=1, to=self.max_copies, width=3, textvariable=self.reprint_copies_var,
-                    font=(f, 12)).pack(side='right', padx=(0, 8))
-        tk.Label(bottom, text="每筆張數", bg=COLORS['card_bg'], fg=COLORS['muted'],
-                 font=(f, 10)).pack(side='right', padx=(0, 6))
-        ttk.Button(bottom, text="匯出", command=self.export_today_complete_data, width=8).pack(side='right', padx=(0, 24))
+        ttk.Button(bottom, text="匯出", command=self.export_today_complete_data, width=8).pack(side='right', padx=(0, 12))
         
-        self.records_tree, self.records_data = self._create_records_table(stats_card, 'extended')
+        self.records_tree, self.records_data = self._create_records_table(stats_card, 'browse')
         
         self.stats_content_created = True
         
@@ -933,6 +927,70 @@ class MedicalCardApp:
             if self.mode_var.get() == "card":
                 self.read_button.config(state=tk.NORMAL)
 
+    def _ask_reprint_count(self, print_data, default_count):
+        """跳出對話框詢問補印張數，按「列印」回傳張數，按取消回傳 None"""
+        f = self.default_font
+        bg = COLORS['card_bg']
+        dialog = tk.Toplevel(self.root)
+        dialog.title("補列印")
+        dialog.configure(bg=bg)
+        dialog.resizable(False, False)
+        dialog.transient(self.root)
+        
+        body = tk.Frame(dialog, bg=bg, padx=24, pady=20)
+        body.pack(fill='both', expand=True)
+        
+        # 病人與單號，方便核對
+        tk.Label(body, text=f"{print_data['name']}　{print_data['chart_no']}", bg=bg, fg=COLORS['text'],
+                 font=(f, 14, 'bold'), anchor='w').pack(fill='x')
+        detail = print_data['order_no'] or "（無單號）"
+        if print_data['tube']:
+            detail += f"　{print_data['tube']}"
+        tk.Label(body, text=detail, bg=bg, fg=COLORS['muted'], font=(f, 11), anchor='w').pack(fill='x', pady=(2, 14))
+        
+        row = tk.Frame(body, bg=bg)
+        row.pack(fill='x')
+        tk.Label(row, text="要列印幾張？", bg=bg, fg=COLORS['text'], font=(f, 12)).pack(side='left')
+        count_var = tk.StringVar(value=str(default_count))
+        spin = ttk.Spinbox(row, from_=1, to=self.max_copies, width=4, textvariable=count_var, font=(f, 12))
+        spin.pack(side='left', padx=(8, 6))
+        tk.Label(row, text=f"張（1～{self.max_copies}）", bg=bg, fg=COLORS['muted'], font=(f, 10)).pack(side='left')
+        
+        result = {'count': None}
+        
+        def on_ok(event=None):
+            count = self._parse_copies(count_var.get())
+            if count is None:
+                messagebox.showwarning("張數錯誤", f"請輸入 1 到 {self.max_copies} 之間的數字", parent=dialog)
+                return
+            result['count'] = count
+            dialog.destroy()
+        
+        buttons = tk.Frame(body, bg=bg)
+        buttons.pack(fill='x', pady=(20, 0))
+        ok_button = ttk.Button(buttons, text="🖨  列印", command=on_ok, width=8)
+        ok_button.configure(style=self.print_button.cget('style'))  # 和「列印標籤」同樣的深色主要按鈕
+        ok_button.pack(side='right')
+        cancel_button = ttk.Button(buttons, text="取消", command=dialog.destroy, width=8)
+        if self.root.tk.call('ttk::style', 'layout', theme.BUTTON_STYLE):  # 和其他按鈕同樣的淺灰立體樣式
+            cancel_button.configure(style=theme.BUTTON_STYLE)
+        cancel_button.pack(side='right', padx=(0, 10))
+        
+        dialog.bind('<Return>', on_ok)
+        dialog.bind('<Escape>', lambda event: dialog.destroy())
+        
+        # 置中於主視窗
+        dialog.update_idletasks()
+        x = self.root.winfo_rootx() + (self.root.winfo_width() - dialog.winfo_reqwidth()) // 2
+        y = self.root.winfo_rooty() + (self.root.winfo_height() - dialog.winfo_reqheight()) // 3
+        dialog.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        
+        dialog.grab_set()
+        spin.focus_set()
+        spin.selection_range(0, 'end')
+        self.root.wait_window(dialog)
+        return result['count']
+
     def reprint_selected_labels(self):
         """補列印選中的記錄"""
         try:
@@ -945,63 +1003,43 @@ class MedicalCardApp:
                 messagebox.showwarning("補列印", "請先選擇要補列印的記錄")
                 return
             
+            record = self.records_data.get(selected_items[0])
+            if not record:
+                return
+            
+            print_data = {
+                "chart_no": record.get('病歷號', '').strip(),
+                "id": record.get('身分證字號', '').strip(),
+                "name": record.get('姓名', '').strip(),
+                "dob": record.get('出生年月日', '').strip(),
+                "note": record.get('備註', '').strip(),
+                "card_no": record.get('健保卡號', '').strip(),
+                "sex": (record.get('性別') or '').strip(),
+                "order_no": (record.get('單號') or '').strip(),
+                "tube": (record.get('採檢管') or '').strip(),
+                "read_time": record.get('時間戳記', '')
+            }
+            
+            # 詢問要補印幾張（預設帶入原本的張數）
+            original_count = self._parse_copies(record.get('列印張數', '1')) or 1
+            print_count = self._ask_reprint_count(print_data, original_count)
+            if not print_count:
+                return  # 按取消就不印
+            
             printer_mode = self.printer_mode_var.get()
-            
-            print_count = self._parse_copies(self.reprint_copies_var.get())
-            if print_count is None:
-                messagebox.showwarning("張數錯誤", f"補印張數請輸入 1 到 {self.max_copies} 之間的數字")
+            try:
+                self.print_manager.print_labels(print_data, print_count, printer_mode)
+            except PrintManagerError as e:
+                logger.error(f"補列印失敗: {print_data.get('name', 'N/A')} - {e}")
+                messagebox.showerror("補列印失敗", f"補列印失敗:\n{e}")
                 return
             
-            total = print_count * len(selected_items)
-            if not messagebox.askyesno("確認補列印",
-                                       f"確定要補列印選中的 {len(selected_items)} 筆記錄嗎？\n"
-                                       f"每筆 {print_count} 張，共 {total} 張"):
-                return
-            
-            success_count = 0
-            fail_count = 0
-            
-            for item_id in selected_items:
-                record = self.records_data.get(item_id)
-                if not record:
-                    continue
-                
-                print_data = {
-                    "chart_no": record.get('病歷號', '').strip(),
-                    "id": record.get('身分證字號', '').strip(),
-                    "name": record.get('姓名', '').strip(),
-                    "dob": record.get('出生年月日', '').strip(),
-                    "note": record.get('備註', '').strip(),
-                    "card_no": record.get('健保卡號', '').strip(),
-                    "sex": (record.get('性別') or '').strip(),
-                    "order_no": (record.get('單號') or '').strip(),
-                    "tube": (record.get('採檢管') or '').strip(),
-                    "read_time": record.get('時間戳記', '')
-                }
-                
-                try:
-                    self.print_manager.print_labels(print_data, print_count, printer_mode)
-                    print_time = datetime.datetime.now().strftime("%Y/%m/%d %H:%M:%S")
-                    try:
-                        self.record_manager.log_operation(
-                            print_data,
-                            print_time,
-                            print_count,
-                            "補列印"
-                        )
-                    except RecordManagerError as e:
-                        logger.warning(f"記錄補列印事件失敗: {e}")
-                    success_count += 1
-                except PrintManagerError as e:
-                    fail_count += 1
-                    logger.error(f"補列印失敗: {print_data.get('name', 'N/A')} - {e}")
-            
-            if success_count and not fail_count:
-                messagebox.showinfo("補列印完成", f"成功補列印 {success_count} 筆記錄，共 {success_count * print_count} 張")
-            elif success_count and fail_count:
-                messagebox.showwarning("部分補列印完成", f"成功 {success_count} 筆，失敗 {fail_count} 筆")
-            else:
-                messagebox.showerror("補列印失敗", "補列印全部失敗，請查看日誌")
+            print_time = datetime.datetime.now().strftime("%Y/%m/%d %H:%M:%S")
+            try:
+                self.record_manager.log_operation(print_data, print_time, print_count, "補列印")
+            except RecordManagerError as e:
+                logger.warning(f"記錄補列印事件失敗: {e}")
+            self.status_text.set(f"補列印完成！共列印 {print_count} 張標籤")
             
             self.update_statistics()
             self.refresh_stats_content()
