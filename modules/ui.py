@@ -140,7 +140,7 @@ class MedicalCardApp:
                  font=(f, 10)).pack(side='left', padx=(8, 24))
         
         # 頁面切換
-        Segmented(header, self.page_var, [("main", "主畫面"), ("stats", "今日統計"), ("reprint", "補列印")],
+        Segmented(header, self.page_var, [("main", "主畫面"), ("records", "今日記錄")],
                   f, command=self.show_page, size=11, container_bg=COLORS['header_bg'],
                   selected_bg=COLORS['seg_bg'], padx=14, pady=6).pack(side='left')
         
@@ -159,7 +159,7 @@ class MedicalCardApp:
         pages.rowconfigure(0, weight=1)
         pages.columnconfigure(0, weight=1)
         self.pages = {}
-        for name in ("main", "stats", "reprint"):
+        for name in ("main", "records"):
             page = tk.Frame(pages, bg=COLORS['app_bg'], padx=22, pady=18)
             page.grid(row=0, column=0, sticky='nsew')
             self.pages[name] = page
@@ -255,8 +255,8 @@ class MedicalCardApp:
         """切換頁面；切到今日統計或補列印時重新載入記錄"""
         name = self.page_var.get()
         self.pages[name].tkraise()
-        if name in ("stats", "reprint") and getattr(self, 'stats_content_created', False):
-            logger.info("切換到統計/補列印頁面，重新載入資料")
+        if name == "records" and getattr(self, 'stats_content_created', False):
+            logger.info("切換到今日記錄頁面，重新載入資料")
             self.refresh_stats_content()
 
     def _load_order_settings(self):
@@ -471,21 +471,20 @@ class MedicalCardApp:
         self.order_tree.close_editor()
 
     def create_stats_content(self):
-        """建立今日統計與補列印頁面"""
+        """建立今日記錄頁面：今日統計、列印記錄、匯出與補印"""
         if self.stats_content_created:
             return
         f = self.default_font
         
-        # ===== 今日統計 =====
-        stats_card = Card(self.pages["stats"], padding=20)
+        stats_card = Card(self.pages["records"], padding=20)
         stats_card.pack(fill='both', expand=True)
         title_row = tk.Frame(stats_card, bg=COLORS['card_bg'])
         title_row.pack(fill='x', pady=(0, 14))
-        tk.Label(title_row, text="今日統計", bg=COLORS['card_bg'], fg=COLORS['text'],
+        tk.Label(title_row, text="今日記錄", bg=COLORS['card_bg'], fg=COLORS['text'],
                  font=(f, 14, 'bold')).pack(side='left')
         
         tiles = tk.Frame(stats_card, bg=COLORS['card_bg'])
-        tiles.pack(fill='x', pady=(0, 16))
+        tiles.pack(fill='x', pady=(0, 14))
         self.stat_vars = {}
         for index, (key, text) in enumerate((("total_reads", "讀取次數"), ("total_prints", "列印筆數"),
                                              ("total_labels", "列印標籤張數"))):
@@ -500,29 +499,16 @@ class MedicalCardApp:
                      anchor='w').pack(fill='x')
             self.stat_vars[key] = var
         
-        # 匯出按鈕放在右下角（需在表格之前 pack 才能保留底部空間）
-        stats_bottom = tk.Frame(stats_card, bg=COLORS['card_bg'])
-        stats_bottom.pack(side='bottom', fill='x', pady=(14, 0))
-        ttk.Button(stats_bottom, text="匯出", command=self.export_today_complete_data, width=8).pack(side='right')
+        tk.Label(stats_card, text="補印：選取記錄（可按住 Ctrl 或 Shift 多選）後按「列印」，每筆依原本的張數補印。",
+                 bg=COLORS['card_bg'], fg=COLORS['muted'], font=(f, 10), anchor='w').pack(fill='x', pady=(0, 8))
         
-        self.stats_tree, self.stats_tree_data = self._create_records_table(stats_card, 'browse')
+        # 匯出與列印按鈕放在右下角（需在表格之前 pack 才能保留底部空間）
+        bottom = tk.Frame(stats_card, bg=COLORS['card_bg'])
+        bottom.pack(side='bottom', fill='x', pady=(14, 0))
+        ttk.Button(bottom, text="🖨  列印", command=self.reprint_selected_labels, width=8).pack(side='right')
+        ttk.Button(bottom, text="匯出", command=self.export_today_complete_data, width=8).pack(side='right', padx=(0, 12))
         
-        # ===== 補列印 =====
-        reprint_card = Card(self.pages["reprint"], padding=20)
-        reprint_card.pack(fill='both', expand=True)
-        title_row = tk.Frame(reprint_card, bg=COLORS['card_bg'])
-        title_row.pack(fill='x', pady=(0, 6))
-        tk.Label(title_row, text="補列印", bg=COLORS['card_bg'], fg=COLORS['text'],
-                 font=(f, 14, 'bold')).pack(side='left')
-        tk.Label(reprint_card, text="選取今日的列印記錄（可按住 Ctrl 或 Shift 多選），每筆依原本的張數補印。", bg=COLORS['card_bg'], fg=COLORS['muted'], font=(f, 10),
-                 anchor='w').pack(fill='x', pady=(0, 14))
-        # 列印按鈕放在右下角（需在表格之前 pack 才能保留底部空間）
-        reprint_bottom = tk.Frame(reprint_card, bg=COLORS['card_bg'])
-        reprint_bottom.pack(side='bottom', fill='x', pady=(14, 0))
-        ttk.Button(reprint_bottom, text="🖨  列印", command=self.reprint_selected_labels,
-                   width=8).pack(side='right')
-        
-        self.records_tree, self.records_data = self._create_records_table(reprint_card, 'extended')
+        self.records_tree, self.records_data = self._create_records_table(stats_card, 'extended')
         
         self.stats_content_created = True
         
@@ -552,7 +538,7 @@ class MedicalCardApp:
             records = self.record_manager.get_today_records()
             print_records = [r for r in records if r.get('操作類型') == '列印']
             
-            for tree, data in ((self.stats_tree, self.stats_tree_data), (self.records_tree, self.records_data)):
+            for tree, data in ((self.records_tree, self.records_data),):
                 tree.delete(*tree.get_children())
                 data.clear()
                 if print_records:
