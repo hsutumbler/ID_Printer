@@ -523,14 +523,20 @@ class MedicalCardApp:
                      anchor='w').pack(fill='x')
             self.stat_vars[key] = var
         
-        tk.Label(stats_card, text="補印：選取記錄（可按住 Ctrl 或 Shift 多選）後按「列印」，每筆依原本的張數補印。",
+        tk.Label(stats_card, text="補印：選取記錄（可按住 Ctrl 或 Shift 多選），填好張數後按「列印」，每筆都印這個張數。",
                  bg=COLORS['card_bg'], fg=COLORS['muted'], font=(f, 10), anchor='w').pack(fill='x', pady=(0, 8))
         
         # 匯出與列印按鈕放在右下角（需在表格之前 pack 才能保留底部空間）
         bottom = tk.Frame(stats_card, bg=COLORS['card_bg'])
         bottom.pack(side='bottom', fill='x', pady=(14, 0))
         ttk.Button(bottom, text="🖨  列印", command=self.reprint_selected_labels, width=8).pack(side='right')
-        ttk.Button(bottom, text="匯出", command=self.export_today_complete_data, width=8).pack(side='right', padx=(0, 12))
+        # 補印張數（每筆都印這個張數，不照原本的張數）
+        self.reprint_copies_var = tk.StringVar(value="1")
+        ttk.Spinbox(bottom, from_=1, to=self.max_copies, width=3, textvariable=self.reprint_copies_var,
+                    font=(f, 12)).pack(side='right', padx=(0, 8))
+        tk.Label(bottom, text="每筆張數", bg=COLORS['card_bg'], fg=COLORS['muted'],
+                 font=(f, 10)).pack(side='right', padx=(0, 6))
+        ttk.Button(bottom, text="匯出", command=self.export_today_complete_data, width=8).pack(side='right', padx=(0, 24))
         
         self.records_tree, self.records_data = self._create_records_table(stats_card, 'extended')
         
@@ -941,7 +947,15 @@ class MedicalCardApp:
             
             printer_mode = self.printer_mode_var.get()
             
-            if not messagebox.askyesno("確認補列印", f"確定要補列印選中的 {len(selected_items)} 筆記錄嗎？\n（每筆依原本的張數列印）"):
+            print_count = self._parse_copies(self.reprint_copies_var.get())
+            if print_count is None:
+                messagebox.showwarning("張數錯誤", f"補印張數請輸入 1 到 {self.max_copies} 之間的數字")
+                return
+            
+            total = print_count * len(selected_items)
+            if not messagebox.askyesno("確認補列印",
+                                       f"確定要補列印選中的 {len(selected_items)} 筆記錄嗎？\n"
+                                       f"每筆 {print_count} 張，共 {total} 張"):
                 return
             
             success_count = 0
@@ -965,9 +979,6 @@ class MedicalCardApp:
                     "read_time": record.get('時間戳記', '')
                 }
                 
-                # 依原本的列印張數補印
-                print_count = self._parse_copies(record.get('列印張數', '1')) or 1
-                
                 try:
                     self.print_manager.print_labels(print_data, print_count, printer_mode)
                     print_time = datetime.datetime.now().strftime("%Y/%m/%d %H:%M:%S")
@@ -986,7 +997,7 @@ class MedicalCardApp:
                     logger.error(f"補列印失敗: {print_data.get('name', 'N/A')} - {e}")
             
             if success_count and not fail_count:
-                messagebox.showinfo("補列印完成", f"成功補列印 {success_count} 筆記錄")
+                messagebox.showinfo("補列印完成", f"成功補列印 {success_count} 筆記錄，共 {success_count * print_count} 張")
             elif success_count and fail_count:
                 messagebox.showwarning("部分補列印完成", f"成功 {success_count} 筆，失敗 {fail_count} 筆")
             else:
