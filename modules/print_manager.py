@@ -431,8 +431,8 @@ class PrintManager:
                     c.drawString(margin_x, y, text)
             
             # 1. 條碼（Code128，置中）
-            barcode_top = 1.5 * mm
-            barcode_height = 8 * mm
+            barcode_top = 1.25 * mm
+            barcode_height = 7 * mm
             barcode_value = content['barcode_value']
             if self.use_barcode and barcode_value:
                 bar_width = 0.25 * mm
@@ -445,16 +445,19 @@ class PrintManager:
                 barcode_obj.drawOn(c, barcode_x, barcode_y)
             
             # 2. 單號文字（條碼下方置中）
-            draw_line(content['order_text'], 12.3 * mm, regular_font, 8, center=True)
+            draw_line(content['order_text'], 10.9 * mm, regular_font, 7, center=True)
             # 3. 姓名 性別 病歷號（放大粗體）
-            draw_line(content['name_line'], 17.4 * mm, bold_font, 12)
+            draw_line(content['name_line'], 15.1 * mm, bold_font, 11.5)
             # 4~6. 身分證字號 生日、採檢管、列印時間（沒有採檢管時，下一行往上移）
-            lower_lines = [t for t in (content['id_line'], content['tube_line'], content['time_line']) if t]
-            for text, baseline in zip(lower_lines, (21.2 * mm, 24.9 * mm, 28.6 * mm)):
-                draw_line(text, baseline, regular_font, 9)
+            # 列印時間是次要資訊，字小一號
+            lower_lines = [(t, size) for t, size in ((content['id_line'], 8),
+                                                     (content['tube_line'], 8),
+                                                     (content['time_line'], 7)) if t]
+            for (text, size), baseline in zip(lower_lines, (19.1 * mm, 22.75 * mm, 26.1 * mm)):
+                draw_line(text, baseline, regular_font, size)
             # 7. 備註（固定在最下方一列）
             if content['note_line']:
-                draw_line(content['note_line'], 32.3 * mm, regular_font, 9)
+                draw_line(content['note_line'], 30.0 * mm, regular_font, 8)
 
             c.showPage()
             c.save()
@@ -511,21 +514,22 @@ class PrintManager:
                 modules = 11 * (len(barcode_value) + 2) + 13
                 module_width = 2 if modules * 2 <= usable_width else 1
                 barcode_x = max(0, (label_width_dots - modules * module_width) // 2)
-                zpl_content += f"^FO{barcode_x},12^BY{module_width}^BCN,64,N,N,N^FD{barcode_value}^FS\n"
+                zpl_content += f"^FO{barcode_x},10^BY{module_width}^BCN,56,N,N,N^FD{barcode_value}^FS\n"
             
             # 2~6. 文字行：(圖形名稱, 文字, Y 位置, 字級, 粗體, 置中)
             text_lines = [
-                ("LBLORD", content['order_text'], 80, 22, False, True),
-                ("LBLNAME", content['name_line'], 104, 34, True, False),
+                ("LBLORD", content['order_text'], 70, 20, False, True),
+                ("LBLNAME", content['name_line'], 94, 32, True, False),
             ]
             # 身分證字號 生日、採檢管、列印時間（沒有採檢管時，下一行往上移）
-            lower_lines = [(name, text) for name, text in (("LBLID", content['id_line']),
-                                                           ("LBLTUBE", content['tube_line']),
-                                                           ("LBLTIME", content['time_line'])) if text]
-            for (item_name, text), y_pos in zip(lower_lines, (142, 172, 202)):
-                text_lines.append((item_name, text, y_pos, 25, False, False))
+            # 列印時間是次要資訊，字小一號
+            lower_lines = [(name, text, size) for name, text, size in (("LBLID", content['id_line'], 22),
+                                                                       ("LBLTUBE", content['tube_line'], 22),
+                                                                       ("LBLTIME", content['time_line'], 20)) if text]
+            for (item_name, text, size), y_pos in zip(lower_lines, (134, 163, 192)):
+                text_lines.append((item_name, text, y_pos, size, False, False))
             # 備註固定在最下方一列（沒填就留白）
-            text_lines.append(("LBLNOTE", content['note_line'], 232, 25, False, False))
+            text_lines.append(("LBLNOTE", content['note_line'], 221, 22, False, False))
             
             for item_name, text, y_pos, font_size, bold, center in text_lines:
                 if not text:
