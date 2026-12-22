@@ -8,6 +8,10 @@ import sys
 import tempfile
 import time
 
+# CI 的輸出不是中文編碼，印中文會出錯
+sys.stdout.reconfigure(encoding="utf-8")
+sys.stderr.reconfigure(encoding="utf-8")
+
 APP = os.getcwd()
 sys.path.insert(0, APP)
 
