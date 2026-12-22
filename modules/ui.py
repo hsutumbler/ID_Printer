@@ -11,7 +11,7 @@ from .print_manager import PrintManager, PrintManagerError
 from .record_manager import RecordManager, RecordManagerError
 from .version import APP_TITLE, VERSION_LABEL
 from . import theme
-from .widgets import COLORS, Card, StepHeader, Segmented, StatusPill, OrderList, resolve_tube_color
+from .widgets import COLORS, Card, StepHeader, Segmented, StatusPill, OrderList, resolve_tube_color, NO_TUBE
 
 class MedicalCardApp:
     def __init__(self, root, dll_path=None):
@@ -313,11 +313,12 @@ class MedicalCardApp:
         self.order_no_entry = ttk.Entry(input_frame, textvariable=self.order_no_var, font=(f, 14), width=10)
         self.order_no_entry.grid(row=1, column=0, sticky='ew', padx=(0, 12))
         # 條碼掃描器會在單號後送出 Enter，按 Enter 即加入清單
-        self.order_no_entry.bind('<Return>', lambda event: self.add_order())
+        self.order_no_entry.bind('<Return>', lambda event: self.add_order(allow_blank_order=False))
         
         caption("採檢管", 1)
-        self.tube_var = tk.StringVar(value=self.tube_types[0])
-        self.tube_combo = ttk.Combobox(input_frame, textvariable=self.tube_var, values=self.tube_types,
+        # 第一個選項「不指定」：只印病人基本資料，不印採檢管
+        self.tube_var = tk.StringVar(value=NO_TUBE)
+        self.tube_combo = ttk.Combobox(input_frame, textvariable=self.tube_var, values=[NO_TUBE] + self.tube_types,
                                        state='readonly', font=(f, 12), width=8)
         self.tube_combo.grid(row=1, column=1, sticky='ew', padx=(0, 12))
         
@@ -327,6 +328,8 @@ class MedicalCardApp:
                                           textvariable=self.copies_var, font=(f, 12))
         self.copies_spinbox.grid(row=1, column=2, sticky='ew', padx=(0, 12))
         self.copies_spinbox.bind('<Return>', lambda event: self.add_order())
+        # 清單是空的時，「共列印 X 張」跟著張數欄位顯示
+        self.copies_var.trace_add('write', lambda *args: self._on_orders_changed())
         
         ttk.Button(input_frame, text="＋ 加入", command=self.add_order, width=8).grid(row=1, column=3, sticky='ns')
         
@@ -357,7 +360,7 @@ class MedicalCardApp:
                  font=(f, 10), anchor='w').pack(side='bottom', fill='x', pady=(8, 12))
         
         # 單號清單
-        self.order_tree = OrderList(card, self.tube_types, self.max_copies, f,
+        self.order_tree = OrderList(card, [NO_TUBE] + self.tube_types, self.max_copies, f,
                                     on_change=self._on_order_list_edited,
                                     on_error=lambda msg: messagebox.showwarning("張數錯誤", msg),
                                     tube_colors=self.tube_colors)
@@ -384,15 +387,22 @@ class MedicalCardApp:
     def _on_orders_changed(self):
         """清單變更後更新提示文字與列印按鈕狀態"""
         orders = self._get_orders()
-        total_labels = sum(o["copies"] for o in orders)
+        if orders:
+            total_labels = sum(o["copies"] for o in orders)
+        else:
+            # 清單是空的：按「列印標籤」會直接依輸入列（張數欄位）列印
+            try:
+                total_labels = self._parse_copies(self.copies_var.get()) or 0
+            except tk.TclError:  # 張數欄位正在輸入、還不是數字
+                total_labels = 0
         self.label_count_var.set(f"共列印 {total_labels} 張")
         self._update_print_button_state()
 
     def _update_print_button_state(self):
-        """有病人資料且清單中有單號時才能列印"""
+        """有病人資料就能列印（清單是空的時，直接依輸入列列印）"""
         if not hasattr(self, 'print_button'):
             return
-        if self.current_patient_data and self.order_tree.get_children():
+        if self.current_patient_data:
             self.print_button.config(state=tk.NORMAL)
         else:
             self.print_button.config(state=tk.DISABLED)
@@ -407,43 +417,56 @@ class MedicalCardApp:
             return copies
         return None
 
-    def add_order(self):
-        """將輸入的單號加入清單"""
-        self._close_order_editor()
+    def _read_input_row(self):
+        """檢查輸入列（單號可空白），正確時回傳 (單號, 採檢管, 張數)，錯誤時回傳 None"""
         order_no = self.order_no_var.get().strip().upper()
-        if not order_no:
-            self.order_no_entry.focus_set()
-            return
         
-        # 單號只能包含英文字母與數字（條碼格式）
-        if not order_no.isascii() or not order_no.isalnum():
-            messagebox.showwarning("單號錯誤", f"單號格式不正確：{order_no}\n請重新掃描檢驗單條碼")
-            self.order_no_entry.select_range(0, tk.END)
-            self.order_no_entry.focus_set()
-            return
-        
-        # 重複單號警告
-        if any(o["order_no"] == order_no for o in self._get_orders()):
-            messagebox.showwarning("單號重複", f"單號 {order_no} 已在清單中")
-            self.order_no_var.set("")
-            self.order_no_entry.focus_set()
-            return
+        if order_no:
+            # 單號只能包含英文字母與數字（條碼格式）
+            if not order_no.isascii() or not order_no.isalnum():
+                messagebox.showwarning("單號錯誤", f"單號格式不正確：{order_no}\n請重新掃描檢驗單條碼")
+                self.order_no_entry.select_range(0, tk.END)
+                self.order_no_entry.focus_set()
+                return None
+            
+            # 重複單號警告
+            if any(o["order_no"] == order_no for o in self._get_orders()):
+                messagebox.showwarning("單號重複", f"單號 {order_no} 已在清單中")
+                self.order_no_var.set("")
+                self.order_no_entry.focus_set()
+                return None
         
         copies = self._parse_copies(self.copies_spinbox.get())
         if copies is None:
             messagebox.showwarning("張數錯誤", f"張數必須為 1-{self.max_copies} 之間的整數")
             self.copies_spinbox.focus_set()
-            return
+            return None
         
-        tube = self.tube_var.get()
-        item_id = self.order_tree.insert('', 'end', values=(order_no, tube, copies))
-        self.order_tree.see(item_id)
-        logger.info(f"加入單號: {order_no}, 採檢管: {tube}, 張數: {copies}")
-        
-        # 加入後清空單號、張數恢復預設，準備掃描下一張
+        return order_no, self.tube_var.get(), copies
+
+    def _reset_input_row(self):
+        """清空單號、張數恢復預設，準備掃描下一張"""
         self.order_no_var.set("")
         self.copies_var.set(self.default_copies)
         self.order_no_entry.focus_set()
+
+    def add_order(self, allow_blank_order=True):
+        """將輸入列加入清單（單號可空白，只印病人基本資料與採檢管）"""
+        self._close_order_editor()
+        # 在單號欄按 Enter 但沒有內容時不加入，避免誤加空白列
+        if not allow_blank_order and not self.order_no_var.get().strip():
+            self.order_no_entry.focus_set()
+            return
+        
+        row = self._read_input_row()
+        if row is None:
+            return
+        order_no, tube, copies = row
+        item_id = self.order_tree.insert('', 'end', values=(order_no, tube, copies))
+        self.order_tree.see(item_id)
+        logger.info(f"加入單號: {order_no or '（無單號）'}, 採檢管: {tube}, 張數: {copies}")
+        
+        self._reset_input_row()
         self._on_orders_changed()
 
     def delete_selected_orders(self):
@@ -463,6 +486,7 @@ class MedicalCardApp:
         self._close_order_editor()
         self.order_tree.delete(*self.order_tree.get_children())
         self.order_no_var.set("")
+        self.tube_var.set(NO_TUBE)
         self.copies_var.set(self.default_copies)
         self._on_orders_changed()
 
@@ -820,9 +844,14 @@ class MedicalCardApp:
             return
         
         orders = self._get_orders()
-        if not orders:
-            messagebox.showwarning("列印錯誤", "請先掃描檢驗單條碼，加入至少一筆單號")
-            return
+        direct_print = not orders
+        if direct_print:
+            # 清單是空的：直接依輸入列列印（單號、採檢管都可空白，只印病人基本資料）
+            row = self._read_input_row()
+            if row is None:
+                return
+            order_no, tube, copies = row
+            orders = [{"item_id": None, "order_no": order_no, "tube": tube, "copies": copies}]
 
         # 準備列印資料，包含當前的備註和病歷號內容
         patient_print_data = self.current_patient_data.copy()
@@ -845,22 +874,26 @@ class MedicalCardApp:
         
         try:
             for order in orders:
-                self.status_text.set(f"標籤列印中... 單號 {order['order_no']}（{printed_orders + 1}/{len(orders)}，{mode_text}模式）")
+                order_label = order['order_no'] or "（無單號）"
+                self.status_text.set(f"標籤列印中... {order_label}（{printed_orders + 1}/{len(orders)}，{mode_text}模式）")
                 self.root.update_idletasks()
                 
                 print_data = patient_print_data.copy()
                 print_data["order_no"] = order["order_no"]
-                print_data["tube"] = order["tube"]
+                print_data["tube"] = "" if order["tube"] == NO_TUBE else order["tube"]
                 
                 try:
                     self.print_manager.print_labels(print_data, order["copies"], printer_mode)
                 except Exception as e:
-                    failed.append((order["order_no"], str(e)))
-                    logger.error(f"列印單號 {order['order_no']} 失敗: {e}")
+                    failed.append((order_label, str(e)))
+                    logger.error(f"列印 {order_label} 失敗: {e}")
                     continue
                 
                 # 已印出的單號從清單移除，失敗的留在清單中可再按一次列印
-                self.order_tree.delete(order["item_id"])
+                if order["item_id"] is not None:
+                    self.order_tree.delete(order["item_id"])
+                else:
+                    self._reset_input_row()
                 printed_orders += 1
                 printed_labels += order["copies"]
                 
@@ -874,7 +907,7 @@ class MedicalCardApp:
             self.update_statistics()
             
             if not failed:
-                self.status_text.set(f"列印完成！共 {printed_orders} 筆單號、{printed_labels} 張標籤")
+                self.status_text.set(f"列印完成！共列印 {printed_labels} 張標籤")
                 logger.info(f"列印成功，病人: {patient_print_data.get('name')}，共 {printed_orders} 筆單號、{printed_labels} 張")
             else:
                 error_msg = "\n".join(f"{order_no}: {err}" for order_no, err in failed)
@@ -884,7 +917,8 @@ class MedicalCardApp:
                 self.status_text.set(f"列印失敗 {len(failed)} 筆: {short_error}")
                 messagebox.showerror(
                     "列印錯誤",
-                    f"已列印 {printed_orders} 筆，失敗 {len(failed)} 筆（失敗的單號仍留在清單中）:\n{error_msg}"
+                    f"已列印 {printed_orders} 筆，失敗 {len(failed)} 筆"
+                    f"（{'輸入的內容仍保留' if direct_print else '失敗的單號仍留在清單中'}）:\n{error_msg}"
                 )
                 
         finally:

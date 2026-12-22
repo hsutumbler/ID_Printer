@@ -19,6 +19,9 @@ COLORS = {
     'dark': '#1f2630',
 }
 
+# 採檢管下拉選單中「不指定採檢管」的選項
+NO_TUBE = "不指定"
+
 # 管色名稱對應的圓點顏色（config.ini 採檢管清單中「名稱 | 管色」的管色）
 TUBE_COLOR_NAMES = {
     '黃': '#facc15',
@@ -278,9 +281,11 @@ class OrderList(tk.Frame):
         order_no, tube, copies = row['values']
         bg = COLORS['row_selected'] if item_id in self.selected else COLORS['card_bg']
         row['frame'].configure(bg=bg)
-        row['cells']['order'].configure(text=order_no, bg=bg)
+        row['cells']['order'].configure(text=order_no or "（無單號）", bg=bg,
+                                        fg=COLORS['text'] if order_no else COLORS['faint'])
         row['cells']['dot'].configure(bg=bg)
-        row['cells']['dot'].itemconfigure('dot', fill=self._dot_color(tube))
+        row['cells']['dot'].itemconfigure('dot', fill=self._dot_color(tube),
+                                          state='hidden' if tube == NO_TUBE else 'normal')
         row['cells']['chip'].configure(text=tube, bg=bg)
         row['cells']['copies'].configure(text=str(copies), bg=bg)
         row['cells']['remove'].configure(bg=bg)

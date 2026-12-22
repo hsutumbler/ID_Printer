@@ -385,7 +385,8 @@ class PrintManager:
         
         return {
             'barcode_value': barcode_value,
-            'order_text': order_no,
+            # 條碼下方的文字：顯示條碼內容（沒有單號時為病歷號或身分證字號）
+            'order_text': barcode_value if self.use_barcode else order_no,
             'name_line': "   ".join(p for p in name_parts if p),
             'id_line': "    ".join(p for p in [patient_id, dob] if p),
             'tube_line': "  ".join(p for p in tube_parts if p),
@@ -445,12 +446,10 @@ class PrintManager:
             draw_line(content['order_text'], 12.3 * mm, regular_font, 8, center=True)
             # 3. 姓名 性別 病歷號（放大粗體）
             draw_line(content['name_line'], 17.4 * mm, bold_font, 12)
-            # 4. 身分證字號 生日
-            draw_line(content['id_line'], 21.6 * mm, regular_font, 9)
-            # 5. 採檢管
-            draw_line(content['tube_line'], 25.6 * mm, regular_font, 9)
-            # 6. 列印時間
-            draw_line(content['time_line'], 29.6 * mm, regular_font, 9)
+            # 4~6. 身分證字號 生日、採檢管、列印時間（沒有採檢管時，下一行往上移）
+            lower_lines = [t for t in (content['id_line'], content['tube_line'], content['time_line']) if t]
+            for text, baseline in zip(lower_lines, (21.6 * mm, 25.6 * mm, 29.6 * mm)):
+                draw_line(text, baseline, regular_font, 9)
 
             c.showPage()
             c.save()
@@ -513,10 +512,13 @@ class PrintManager:
             text_lines = [
                 ("LBLORD", content['order_text'], 80, 22, False, True),
                 ("LBLNAME", content['name_line'], 104, 34, True, False),
-                ("LBLID", content['id_line'], 148, 25, False, False),
-                ("LBLTUBE", content['tube_line'], 180, 25, False, False),
-                ("LBLTIME", content['time_line'], 212, 25, False, False),
             ]
+            # 身分證字號 生日、採檢管、列印時間（沒有採檢管時，下一行往上移）
+            lower_lines = [(name, text) for name, text in (("LBLID", content['id_line']),
+                                                           ("LBLTUBE", content['tube_line']),
+                                                           ("LBLTIME", content['time_line'])) if text]
+            for (item_name, text), y_pos in zip(lower_lines, (148, 180, 212)):
+                text_lines.append((item_name, text, y_pos, 25, False, False))
             
             for item_name, text, y_pos, font_size, bold, center in text_lines:
                 if not text:
