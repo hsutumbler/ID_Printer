@@ -41,7 +41,8 @@ class NHICardDLL:
         import threading
         self.dll = None
         self.com_object = None
-        self.dll_path = dll_path or self._get_default_dll_path()
+        # 一律轉成絕對路徑：載入時會暫時切換工作目錄，相對路徑（如 DLL\CsHis.dll）會找不到檔案
+        self.dll_path = os.path.abspath(dll_path or self._get_default_dll_path())
         self.initialized = False
         self.is_gnt_dll = False
         # 不再需要 COM 埠設定，DLL 會自動管理
@@ -187,14 +188,12 @@ class NHICardDLL:
                     pass
                 
                 # 載入 DLL（使用完整路徑）
-                self.dll = ctypes.CDLL(self.dll_path)
-                logger.info(f"使用標準健保署 DLL 函式簽名，載入: {self.dll_path}")
-                
-                # 恢復原始工作目錄
                 try:
+                    self.dll = ctypes.CDLL(self.dll_path)
+                    logger.info(f"使用標準健保署 DLL 函式簽名，載入: {self.dll_path}")
+                finally:
+                    # 不論載入成功或失敗都要恢復工作目錄，否則 config.ini、records 會找錯位置
                     os.chdir(original_cwd)
-                except:
-                    pass
                 
                 # 設定標準健保署 DLL 函式簽名 (使用 cs 系列函式)
                 

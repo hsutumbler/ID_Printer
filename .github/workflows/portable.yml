@@ -1,0 +1,85 @@
+name: 打包 Windows 免安裝版
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, python: x64 }
+          - { arch: x32, python: x86 }
+    env:
+      PYTHONUTF8: "1"
+      BUILD_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.10"
+          architecture: ${{ matrix.python }}
+
+      - name: 打包
+        run: python packaging/build_portable.py dist
+
+      - name: 測試套件、DLL 與送印
+        shell: pwsh
+        run: |
+          # 解壓縮到含中文與空白的路徑，並移走原本的 Python，模擬沒安裝 Python 的電腦
+          $base = (python -c "import sys; print(sys.base_prefix)")
+          $root = "C:\測試 資料夾"
+          Expand-Archive "dist\ID_Printer_${{ matrix.arch }}.zip" $root
+          Rename-Item $base "$base-hidden"
+          $app = "$root\ID_Printer_${{ matrix.arch }}"
+          "APP=$app" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+
+          # 用寫到檔案的虛擬印表機接收 ZPL
+          $port = "C:\zpl_out.prn"
+          Add-PrinterDriver -Name "Generic / Text Only"
+          Add-PrinterPort -Name $port
+          Add-Printer -Name "FakeZebra" -DriverName "Generic / Text Only" -PortName $port
+          (New-Object -ComObject WScript.Network).SetDefaultPrinter("FakeZebra")
+
+          Copy-Item packaging\smoke_test.py $app
+          Set-Location $app
+          & .\python\python.exe -E -s smoke_test.py $port
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Remove-Item smoke_test.py, logs -Recurse
+
+      - name: 用批次檔啟動程式
+        shell: pwsh
+        run: |
+          Set-Location C:\
+          cmd /c "`"$env:APP\ID_Printer.bat`""
+          Start-Sleep 15
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+          $bmp.Save("$env:GITHUB_WORKSPACE\screen.png")
+          Get-Content "$env:APP\logs\app_log.log" -Encoding utf8
+          $p = Get-Process pythonw
+          "視窗標題: $($p.MainWindowTitle)"
+          if ($p.MainWindowTitle -notlike "*健保卡*") { throw "沒有看到主視窗" }
+          if (-not (Test-Path "$env:APP\records")) { throw "records 沒有建立在程式資料夾" }
+          Stop-Process $p
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screen_${{ matrix.arch }}
+          path: screen.png
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ID_Printer_${{ matrix.arch }}
+          path: dist/ID_Printer_${{ matrix.arch }}
