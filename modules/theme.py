@@ -90,3 +90,33 @@ def apply_raised_buttons(root, font_family):
         logger.info("已套用淺灰立體按鈕樣式")
     except Exception as e:
         logger.warning(f"套用立體按鈕樣式失敗: {e}")
+
+
+PRIMARY_BUTTON_STYLE = 'RaisedDark.TButton'
+
+
+def apply_primary_button(root, font_family, button):
+    """主要動作按鈕（列印全部標籤）：深灰立體按鈕"""
+    if not PIL_AVAILABLE:
+        return
+    try:
+        normal = _button_image((66, 75, 88), (31, 38, 48), (17, 22, 28), (0, 0, 0, 90))
+        hover = _button_image((82, 92, 106), (45, 53, 64), (17, 22, 28), (0, 0, 0, 100))
+        pressed = _button_image((31, 38, 48), (55, 63, 74), (17, 22, 28), (0, 0, 0, 30))
+        disabled = _button_image((176, 182, 190), (156, 163, 172), (140, 147, 156), (0, 0, 0, 30))
+        images = [ImageTk.PhotoImage(img, master=root) for img in (normal, hover, pressed, disabled)]
+        root._primary_button_images = images
+        
+        style = ttk.Style(root)
+        style.element_create('RaisedDark.border', 'image', images[0],
+                             ('disabled', images[3]), ('pressed', images[2]), ('active', images[1]),
+                             border=(8, 20, 8, 22), padding=(10, 6, 10, 8), sticky='nsew')
+        style.layout(PRIMARY_BUTTON_STYLE, [('RaisedDark.border', {'sticky': 'nsew', 'children': [
+            ('Button.padding', {'sticky': 'nsew', 'children': [
+                ('Button.label', {'sticky': 'nsew'})]})]})])
+        style.configure(PRIMARY_BUTTON_STYLE, padding=(12, 2, 12, 2), foreground='#ffffff', anchor='center',
+                        font=(font_family, 13, 'bold'))
+        style.map(PRIMARY_BUTTON_STYLE, foreground=[('disabled', '#f3f4f6')])
+        button.configure(style=PRIMARY_BUTTON_STYLE)
+    except Exception as e:
+        logger.warning(f"套用主要按鈕樣式失敗: {e}")

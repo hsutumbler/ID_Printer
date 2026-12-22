@@ -1,7 +1,6 @@
 # 列印管理模組
 import os
 import tempfile
-import datetime
 import time
 import subprocess
 import platform
@@ -361,8 +360,8 @@ class PrintManager:
             單號
             姓名  性別  病歷號（放大粗體）
             身分證字號  生日
-            採檢管（有備註時接在後面）
-            列印時間
+            採檢管
+            備註（固定在最下方一列）
         """
         def clean(value):
             value = (value or '').strip()
@@ -379,17 +378,17 @@ class PrintManager:
         dob = clean(patient_data.get('dob')).replace('/', '-')
         
         name_parts = [clean(patient_data.get('name')), clean(patient_data.get('sex')), chart_no]
-        tube_parts = [clean(patient_data.get('tube')), clean(patient_data.get('note'))]
-        
-        print_time = datetime.datetime.now().strftime("%Y/%m/%d %H:%M")
+        note = clean(patient_data.get('note'))
         
         return {
             'barcode_value': barcode_value,
-            'order_text': order_no,
+            # 條碼下方的文字：顯示條碼內容（沒有單號時為病歷號或身分證字號）
+            'order_text': barcode_value if self.use_barcode else order_no,
             'name_line': "   ".join(p for p in name_parts if p),
             'id_line': "    ".join(p for p in [patient_id, dob] if p),
-            'tube_line': "  ".join(p for p in tube_parts if p),
-            'time_line': f"列印時間：{print_time}",
+            'tube_line': clean(patient_data.get('tube')),
+            # 備註固定印在標籤最下方一列，沒填就留白
+            'note_line': note,
         }
 
     def _generate_label_pdf(self, patient_data, filename):
@@ -445,12 +444,11 @@ class PrintManager:
             draw_line(content['order_text'], 12.3 * mm, regular_font, 8, center=True)
             # 3. 姓名 性別 病歷號（放大粗體）
             draw_line(content['name_line'], 17.4 * mm, bold_font, 12)
-            # 4. 身分證字號 生日
-            draw_line(content['id_line'], 21.6 * mm, regular_font, 9)
-            # 5. 採檢管
-            draw_line(content['tube_line'], 25.6 * mm, regular_font, 9)
-            # 6. 列印時間
-            draw_line(content['time_line'], 29.6 * mm, regular_font, 9)
+            # 4~5. 身分證字號 生日、採檢管
+            draw_line(content['id_line'], 21.4 * mm, regular_font, 9)
+            draw_line(content['tube_line'], 25.9 * mm, regular_font, 9)
+            # 6. 備註（固定在最下方一列）
+            draw_line(content['note_line'], 30.4 * mm, regular_font, 9)
 
             c.showPage()
             c.save()
@@ -469,7 +467,7 @@ class PrintManager:
             lines = []
             if self.use_barcode and content['barcode_value']:
                 lines.append(f"||||||||||||||||||||||||| (條碼-{content['barcode_value']})")
-            for key in ('order_text', 'name_line', 'id_line', 'tube_line', 'time_line'):
+            for key in ('order_text', 'name_line', 'id_line', 'tube_line', 'note_line'):
                 if content[key]:
                     lines.append(content[key])
             
@@ -509,13 +507,14 @@ class PrintManager:
                 barcode_x = max(0, (label_width_dots - modules * module_width) // 2)
                 zpl_content += f"^FO{barcode_x},12^BY{module_width}^BCN,64,N,N,N^FD{barcode_value}^FS\n"
             
-            # 2~6. 文字行：(圖形名稱, 文字, Y 位置, 字級, 粗體, 置中)
+            # 2~6. 文字行（沒有的行留白）：(圖形名稱, 文字, Y 位置, 字級, 粗體, 置中)
             text_lines = [
                 ("LBLORD", content['order_text'], 80, 22, False, True),
                 ("LBLNAME", content['name_line'], 104, 34, True, False),
-                ("LBLID", content['id_line'], 148, 25, False, False),
-                ("LBLTUBE", content['tube_line'], 180, 25, False, False),
-                ("LBLTIME", content['time_line'], 212, 25, False, False),
+                ("LBLID", content['id_line'], 150, 25, False, False),
+                ("LBLTUBE", content['tube_line'], 186, 25, False, False),
+                # 備註固定在最下方一列（沒填就留白）
+                ("LBLNOTE", content['note_line'], 222, 25, False, False),
             ]
             
             for item_name, text, y_pos, font_size, bold, center in text_lines:
