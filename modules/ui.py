@@ -6,7 +6,7 @@ import datetime
 import os
 import queue
 import sys
-from .logger import logger
+from .logger import logger, mask_name
 from .card_reader import CardReader, CardReaderError
 from .data_processor import DataProcessor, DataProcessingError
 from .print_manager import PrintManager, PrintManagerError
@@ -20,6 +20,8 @@ if sys.platform == 'win32' and sys.getwindowsversion() < (6, 2):
     PRINT_ICON = ""
 else:
     PRINT_ICON = "🖨  "
+
+PRINTER_WARNING_COLOR = '#b42318'
 
 class MedicalCardApp:
     def __init__(self, root, dll_path=None):
@@ -349,6 +351,20 @@ class MedicalCardApp:
         bar.pack(fill='x')
         StepHeader(bar, 3, "列印", f).pack(side='left')
         
+        # 標籤機選擇，記在 config.ini 供下次使用
+        printer_row = tk.Frame(print_bar, bg=COLORS['card_bg'])
+        printer_row.pack(fill='x', pady=(12, 0))
+        tk.Label(printer_row, text="標籤機", bg=COLORS['card_bg'], fg=COLORS['muted'],
+                 font=(f, 10)).pack(side='left', padx=(0, 8))
+        self.printer_var = tk.StringVar(value=self.print_manager.detect_label_printer())
+        self.printer_combo = ttk.Combobox(printer_row, textvariable=self.printer_var, state='readonly',
+                                          font=(f, 11), width=28, postcommand=self._refresh_printers)
+        self.printer_combo.pack(side='left')
+        self.printer_combo.bind('<<ComboboxSelected>>', self._on_printer_selected)
+        self.printer_hint = tk.Label(printer_row, bg=COLORS['card_bg'], font=(f, 10), anchor='w')
+        self.printer_hint.pack(side='left', fill='x', expand=True, padx=(10, 0))
+        self._update_printer_hint()
+        
         # 一律使用大標籤機（ZPL）列印
         self.printer_mode_var = tk.StringVar(value="zpl")
         
@@ -376,6 +392,35 @@ class MedicalCardApp:
         self.order_tree.bind('<Delete>', lambda event: self.delete_selected_orders())
         
         self._on_orders_changed()
+
+    def _refresh_printers(self):
+        """展開選單時重新取得印表機清單"""
+        self.printer_combo.config(values=[name for name, _ in self.print_manager.list_printers()])
+
+    def _on_printer_selected(self, event=None):
+        self.print_manager.set_printer(self.printer_var.get())
+        self.printer_combo.selection_clear()
+        self._update_printer_hint()
+
+    def _update_printer_hint(self):
+        """顯示驅動程式名稱，看起來不是 Zebra 標籤機時提醒"""
+        name = self.printer_var.get()
+        if not name:
+            self.printer_hint.config(text="請選擇標籤機", fg=PRINTER_WARNING_COLOR)
+            return
+        driver = self.print_manager.get_printer_driver(name)
+        if self.print_manager.looks_like_label_printer(name, driver):
+            self.printer_hint.config(text=driver, fg=COLORS['muted'])
+        else:
+            self.printer_hint.config(text=f"⚠ 可能不是 Zebra 標籤機：{driver or '驅動程式不明'}",
+                                     fg=PRINTER_WARNING_COLOR)
+
+    def _check_printer_selected(self):
+        """沒選標籤機就不列印，避免送到其他印表機"""
+        if self.printer_var.get() or sys.platform != 'win32':
+            return True
+        messagebox.showwarning("尚未選擇標籤機", "請先在畫面下方的「標籤機」選擇要使用的標籤機")
+        return False
 
     def _on_order_list_edited(self, edited=None):
         """清單中的單號被修改或刪除"""
@@ -671,7 +716,7 @@ class MedicalCardApp:
             # 更新統計
             self.update_statistics()
             
-            logger.info(f"讀取健保卡成功，病人: {processed_data['name']}")
+            logger.info(f"讀取健保卡成功，病人: {mask_name(processed_data['name'])}")
             
         except DataProcessingError as e:
             self._on_read_error(e)
@@ -863,6 +908,9 @@ class MedicalCardApp:
             messagebox.showwarning("列印錯誤", "請先讀取健保卡資料")
             return
         
+        if not self._check_printer_selected():
+            return
+        
         orders = self._get_orders()
         direct_print = not orders
         if direct_print:
@@ -890,7 +938,7 @@ class MedicalCardApp:
         
         printed_orders = 0
         printed_labels = 0
-        failed = []
+        failed = None
         
         try:
             for order in orders:
@@ -902,43 +950,55 @@ class MedicalCardApp:
                 print_data["order_no"] = order["order_no"]
                 print_data["tube"] = "" if order["tube"] == NO_TUBE else order["tube"]
                 
+                sent = order["copies"]
                 try:
                     self.print_manager.print_labels(print_data, order["copies"], printer_mode)
                 except Exception as e:
-                    failed.append((order_label, str(e)))
+                    failed = (order_label, str(e))
+                    sent = getattr(e, 'sent', 0)
                     logger.error(f"列印 {order_label} 失敗: {e}")
-                    continue
                 
-                # 已印出的單號從清單移除，失敗的留在清單中可再按一次列印
+                # 已送出的從清單移除；失敗的留著，張數改成還沒印的數量，可再按一次列印
+                remaining = order["copies"] - sent
                 if order["item_id"] is not None:
-                    self.order_tree.delete(order["item_id"])
+                    if remaining:
+                        self.order_tree.item(order["item_id"], values=(order["order_no"], order["tube"], remaining))
+                    else:
+                        self.order_tree.delete(order["item_id"])
+                elif remaining:
+                    self.copies_var.set(remaining)
                 else:
                     self._reset_input_row()
-                printed_orders += 1
-                printed_labels += order["copies"]
+                printed_labels += sent
                 
-                # 記錄列印事件（每筆單號一筆記錄）
-                print_time = datetime.datetime.now().strftime("%Y/%m/%d %H:%M:%S")
-                try:
-                    self.record_manager.log_operation(print_data, print_time, order["copies"], "列印")
-                except RecordManagerError as e:
-                    logger.warning(f"記錄列印事件失敗: {e}")
+                # 記錄列印事件（每筆單號一筆記錄），只記實際送出的張數
+                if sent:
+                    print_time = datetime.datetime.now().strftime("%Y/%m/%d %H:%M:%S")
+                    try:
+                        self.record_manager.log_operation(print_data, print_time, sent, "列印")
+                    except RecordManagerError as e:
+                        logger.warning(f"記錄列印事件失敗: {e}")
+                
+                # 印表機有問題時後面的單號也印不出來，先停下來
+                if failed:
+                    break
+                printed_orders += 1
             
             self.update_statistics()
             
             if not failed:
-                self.status_text.set(f"列印完成！共列印 {printed_labels} 張標籤")
-                logger.info(f"列印成功，病人: {patient_print_data.get('name')}，共 {printed_orders} 筆單號、{printed_labels} 張")
+                self.status_text.set(f"已送出 {printed_labels} 張到「{self.printer_var.get()}」，請確認標籤有印出來")
+                logger.info(f"列印資料已送出，病人: {mask_name(patient_print_data.get('name'))}，"
+                            f"共 {printed_orders} 筆單號、{printed_labels} 張")
             else:
-                error_msg = "\n".join(f"{order_no}: {err}" for order_no, err in failed)
-                short_error = failed[0][1]
-                if len(short_error) > 40:
-                    short_error = short_error[:37] + "..."
-                self.status_text.set(f"列印失敗 {len(failed)} 筆: {short_error}")
+                order_label, error_msg = failed
+                self.status_text.set(f"列印失敗，已送出 {printed_labels} 張，還有 {total_labels - printed_labels} 張沒印")
                 messagebox.showerror(
-                    "列印錯誤",
-                    f"已列印 {printed_orders} 筆，失敗 {len(failed)} 筆"
-                    f"（{'輸入的內容仍保留' if direct_print else '失敗的單號仍留在清單中'}）:\n{error_msg}"
+                    "列印失敗",
+                    f"{order_label}：{error_msg}\n\n"
+                    f"已送出 {printed_labels} 張，還有 {total_labels - printed_labels} 張沒印"
+                    f"（{'輸入的內容仍保留' if direct_print else '沒印的單號仍留在清單中'}）。\n"
+                    "處理好印表機後，再按一次「列印標籤」。"
                 )
                 
         finally:
@@ -1024,7 +1084,7 @@ class MedicalCardApp:
                 return
             
             record = self.records_data.get(selected_items[0])
-            if not record:
+            if not record or not self._check_printer_selected():
                 return
             
             print_data = {
@@ -1047,19 +1107,25 @@ class MedicalCardApp:
                 return  # 按取消就不印
             
             printer_mode = self.printer_mode_var.get()
+            sent = print_count
+            error = None
             try:
                 self.print_manager.print_labels(print_data, print_count, printer_mode)
             except PrintManagerError as e:
-                logger.error(f"補列印失敗: {print_data.get('name', 'N/A')} - {e}")
-                messagebox.showerror("補列印失敗", f"補列印失敗:\n{e}")
-                return
+                logger.error(f"補列印失敗: {mask_name(print_data.get('name'))} - {e}")
+                sent, error = e.sent, e
             
-            print_time = datetime.datetime.now().strftime("%Y/%m/%d %H:%M:%S")
-            try:
-                self.record_manager.log_operation(print_data, print_time, print_count, "補列印")
-            except RecordManagerError as e:
-                logger.warning(f"記錄補列印事件失敗: {e}")
-            self.status_text.set(f"補列印完成！共列印 {print_count} 張標籤")
+            if sent:
+                print_time = datetime.datetime.now().strftime("%Y/%m/%d %H:%M:%S")
+                try:
+                    self.record_manager.log_operation(print_data, print_time, sent, "補列印")
+                except RecordManagerError as e:
+                    logger.warning(f"記錄補列印事件失敗: {e}")
+            if error:
+                self.status_text.set(f"補列印失敗，已送出 {sent} 張，還有 {print_count - sent} 張沒印")
+                messagebox.showerror("補列印失敗", f"{error}\n\n已送出 {sent} 張，還有 {print_count - sent} 張沒印。")
+            else:
+                self.status_text.set(f"已送出 {sent} 張到「{self.printer_var.get()}」，請確認標籤有印出來")
             
             self.update_statistics()
             self.refresh_stats_content()
@@ -1784,7 +1850,7 @@ class MedicalCardApp:
                 # 更新統計
                 self.update_statistics()
                 
-                logger.info(f"手動輸入病人資料成功，病人: {processed_data['name']}")
+                logger.info(f"手動輸入病人資料成功，病人: {mask_name(processed_data['name'])}")
                 
                 # 關閉對話框
                 dialog.destroy()

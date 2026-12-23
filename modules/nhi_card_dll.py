@@ -11,7 +11,7 @@ import ctypes
 from ctypes import wintypes, c_char_p, c_int, c_bool, byref, create_string_buffer, c_char
 import datetime
 import serial.tools.list_ports
-from .logger import logger
+from .logger import logger, mask_name
 
 # 嘗試匯入 COM 支援 (用於 GNT NhiCard.dll)
 try:
@@ -357,7 +357,6 @@ class NHICardDLL:
                     logger.error(f"Process ID: {process_id}")
                     logger.error(f"API NO: hisGetBasicData")
                     logger.error(f"Return: {result}")
-                    logger.error(f"緩衝區內容（前 20 bytes）: {bytes(buffer)[:20]}")
                     logger.error(f"緩衝區長度: {len(buffer)}")
                     logger.error(f"buffer_len_ref 值: {buffer_len_ref.value}")
                     
@@ -383,9 +382,8 @@ class NHICardDLL:
                 card_whole_str = byte_array.decode(big5_encoding, errors='ignore')
                 
                 logger.info(f"hisGetBasicData 回傳原始資料長度: {len(byte_array)} bytes")
-                logger.debug(f"解析後完整字串: {repr(card_whole_str)}")
                 
-                # 根據實際資料格式解析（範例：000073191033許欽豪    T1225224130670723M10409291077619438）
+                # 根據實際資料格式解析（範例：000012345678測試病人    A1234567890670723M10409290000000000）
                 # 格式規則：
                 # 1. 前12碼為卡號
                 # 2. 姓名(2-5字中文寬度，可能有空格填充)
@@ -399,7 +397,7 @@ class NHICardDLL:
                 if not card_data.get("ID_NUMBER"):
                     raise NHICardDLLError("無法從健保卡資料中提取身份證號碼")
                 
-                logger.info(f"成功讀取健保卡，身份證: {card_data.get('ID_NUMBER')}, 姓名: {card_data.get('FULL_NAME')}")
+                logger.info(f"成功讀取健保卡，病人: {mask_name(card_data.get('FULL_NAME'))}")
                 return card_data
                 
             except UnicodeDecodeError as e:
@@ -423,7 +421,7 @@ class NHICardDLL:
         """
         根據實際資料格式解析健保卡資料
         
-        格式規則（範例：000073191033許欽豪    T1225224130670723M10409291077619438）：
+        格式規則（範例：000012345678測試病人    A1234567890670723M10409290000000000）：
         1. 前12碼為卡號
         2. 姓名(2-5字中文寬度，可能有空格填充)
         3. 身分證字號(英文字母+9碼數字，共10碼)
@@ -461,7 +459,7 @@ class NHICardDLL:
             if name_match:
                 card_data["FULL_NAME"] = name_match.group().strip()
                 name_end_pos = name_match.end()
-                logger.debug(f"提取姓名: {card_data['FULL_NAME']} (結束位置: {name_end_pos})")
+                logger.debug(f"提取姓名 (結束位置: {name_end_pos})")
             else:
                 logger.warning("無法找到姓名（中文字）")
             
@@ -475,7 +473,7 @@ class NHICardDLL:
             if id_match:
                 card_data["ID_NUMBER"] = id_match.group().strip()
                 id_end_pos = search_start + id_match.end()
-                logger.debug(f"提取身分證字號: {card_data['ID_NUMBER']} (結束位置: {id_end_pos})")
+                logger.debug(f"提取身分證字號 (結束位置: {id_end_pos})")
             else:
                 logger.warning("無法找到身分證字號（格式：英文字母+9碼數字）")
                 # 備用方案：嘗試從位置32開始提取（參考程式的舊方法）
@@ -551,7 +549,7 @@ class NHICardDLL:
             if result == 0:  # 假設 0 表示成功
                 # 取得回傳的字串資料
                 raw_data = buffer.value.decode('big5', errors='ignore')
-                logger.info(f"csReadCard 回傳原始資料: {repr(raw_data)}")
+                logger.info(f"csReadCard 回傳資料長度: {len(raw_data)}")
                 
                 # 解析資料
                 parsed_data = self._parse_csreadcard_data(raw_data)
@@ -566,7 +564,7 @@ class NHICardDLL:
     def _parse_csreadcard_data(self, raw_data):
         """解析 csReadCard 回傳的資料"""
         try:
-            logger.info(f"開始解析 csReadCard 資料: {repr(raw_data)}")
+            logger.info(f"開始解析 csReadCard 資料")
             
             # 移除空白字符
             data = raw_data.strip()
@@ -696,7 +694,7 @@ class NHICardDLL:
             if not card_data["ID_NUMBER"] or not card_data["FULL_NAME"]:
                 raise NHICardDLLError("讀取的健保卡資料不完整")
             
-            logger.info(f"成功讀取健保卡 (GNT COM)，病人: {card_data['FULL_NAME']}")
+            logger.info(f"成功讀取健保卡 (GNT COM)，病人: {mask_name(card_data['FULL_NAME'])}")
             return card_data
             
         except Exception as e:
@@ -739,7 +737,7 @@ class NHICardDLL:
             "BIRTH_DATE": self._format_birth_date(birth_date)
         }
         
-        logger.info(f"成功讀取健保卡 (標準 DLL)，病人: {name}")
+        logger.info(f"成功讀取健保卡 (標準 DLL)，病人: {mask_name(name)}")
         return card_data
     
     def _get_string_value(self, function_name, buffer_size):

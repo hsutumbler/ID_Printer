@@ -59,12 +59,16 @@ jobs:
           Add-PrinterDriver -Name "Generic / Text Only"
           Add-PrinterPort -Name $port
           Add-Printer -Name "FakeZebra" -DriverName "Generic / Text Only" -PortName $port
-          (New-Object -ComObject WScript.Network).SetDefaultPrinter("FakeZebra")
+          # 預設印表機設成另一台，確認標籤不會送錯
+          Add-PrinterPort -Name "C:\office_out.prn"
+          Add-Printer -Name "FakeOffice" -DriverName "Generic / Text Only" -PortName "C:\office_out.prn"
+          (New-Object -ComObject WScript.Network).SetDefaultPrinter("FakeOffice")
 
           Copy-Item packaging\smoke_test.py $app
           Set-Location $app
           & .\python\python.exe -E -s smoke_test.py $port
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (Test-Path C:\office_out.prn) { throw "標籤送到了預設印表機" }
           Remove-Item smoke_test.py, logs, records -Recurse
 
       - name: 用批次檔啟動程式

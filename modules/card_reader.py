@@ -8,7 +8,7 @@ import subprocess
 import configparser
 import serial
 import serial.tools.list_ports
-from .logger import logger
+from .logger import logger, mask_name
 from .nhi_card_dll import NHICardDLL, NHICardDLLError
 from .pcsc_reader import PCSCReader, PCSCError
 
@@ -357,7 +357,7 @@ class CardReader:
             try:
                 logger.info("使用 DLL 直接讀取健保卡（hisGetBasicData）")
                 card_data = self.nhi_dll.read_card(self.com_port)
-                logger.info(f"DLL 讀取成功，病人: {card_data.get('FULL_NAME', 'N/A')}")
+                logger.info(f"DLL 讀取成功，病人: {mask_name(card_data.get('FULL_NAME'))}")
                 return card_data
             except NHICardDLLError as e:
                 # DLL 讀取失敗，拋出更明確的錯誤訊息
@@ -378,7 +378,7 @@ class CardReader:
             try:
                 logger.info("使用 csReadCard 讀取健保卡")
                 card_data = self._read_card_with_csreadcard()
-                logger.info(f"csReadCard 讀取成功，病人: {card_data.get('FULL_NAME', 'N/A')}")
+                logger.info(f"csReadCard 讀取成功，病人: {mask_name(card_data.get('FULL_NAME'))}")
                 return card_data
             except Exception as e:
                 logger.error(f"csReadCard 讀取失敗: {e}")
@@ -425,7 +425,7 @@ class CardReader:
             if result == 0:  # 假設 0 表示成功
                 # 取得回傳的字串資料
                 raw_data = buffer.value.decode('big5', errors='ignore')
-                logger.info(f"csReadCard 回傳原始資料: {repr(raw_data)}")
+                logger.info(f"csReadCard 回傳資料長度: {len(raw_data)}")
                 
                 # 解析資料
                 parsed_data = self._parse_csreadcard_data(raw_data)
@@ -440,7 +440,7 @@ class CardReader:
     def _parse_csreadcard_data(self, raw_data):
         """解析 csReadCard 回傳的資料"""
         try:
-            logger.info(f"開始解析 csReadCard 資料: {repr(raw_data)}")
+            logger.info(f"開始解析 csReadCard 資料")
             
             # 移除空白字符
             data = raw_data.strip()

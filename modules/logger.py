@@ -33,5 +33,10 @@ class AppLogger:
     def get_logger(self):
         return self.logger
 
+def mask_name(name):
+    """遮蔽姓名後才寫入日誌，只留第一個字"""
+    name = str(name or "").strip()
+    return name[:1] + "○" * (len(name) - 1) if name else "（無姓名）"
+
 # 初始化全域日誌器
 logger = AppLogger().get_logger()

@@ -23,7 +23,7 @@ for mod in (PIL, barcode, reportlab, serial, sv_ttk, win32print):
 
 import main
 from modules.nhi_card_dll import NHICardDLL, NHICardDLLError
-from modules.print_manager import PrintManager
+from modules.print_manager import PrintManager, PrintManagerError
 
 is_32bit = struct.calcsize("P") == 4
 dll_path = main.get_dll_path()
@@ -66,17 +66,66 @@ assert open(pdf, "rb").read(5) == b"%PDF-"
 zpl = pm._generate_zpl_content(patient)
 assert zpl.strip().startswith("^XA") and zpl.strip().endswith("^XZ")
 
-if len(sys.argv) > 1:
-    target = sys.argv[1]
-    print("printer:", win32print.GetDefaultPrinter())
-    pm._send_zpl_to_printer(zpl)
-    expected = zpl.encode("utf-8")
+expected = zpl.encode("utf-8")
+
+
+def wait_for_file(path):
+    """等虛擬印表機寫出 ZPL，讀完後刪除檔案"""
+    content = b""
     for _ in range(60):
-        if os.path.exists(target) and os.path.getsize(target) >= len(expected):
-            break
-        time.sleep(1)
-    assert expected in open(target, "rb").read(), "印表機收到的內容與 ZPL 不同"
+        try:
+            content = open(path, "rb").read()
+            if expected in content:
+                os.remove(path)
+                return
+        except OSError:
+            pass
+        time.sleep(0.5)
+    raise SystemExit(f"印表機收到的內容與 ZPL 不同（{len(content)} bytes）")
+
+
+def queued_jobs(name):
+    handle = win32print.OpenPrinter(name)
+    try:
+        return win32print.EnumJobs(handle, 0, 10, 1)
+    finally:
+        win32print.ClosePrinter(handle)
+
+
+def control_printer(name, command):
+    handle = win32print.OpenPrinter(name, {"DesiredAccess": win32print.PRINTER_ALL_ACCESS})
+    try:
+        win32print.SetPrinter(handle, 0, None, command)
+    finally:
+        win32print.ClosePrinter(handle)
+
+
+target = sys.argv[1] if len(sys.argv) > 1 else None
+if target:
+    # 預設印表機是另一台，沒選過標籤機時要自動選到 FakeZebra
+    assert win32print.GetDefaultPrinter() == "FakeOffice"
+    print("printers:", pm.list_printers())
+    assert not pm.printer_name
+    assert pm.detect_label_printer() == "FakeZebra"
+    pm._send_zpl_to_printer(zpl)
+    wait_for_file(target)
+    assert not queued_jobs("FakeZebra") and not queued_jobs("FakeOffice")
     print("ZPL received by printer port:", len(expected), "bytes")
+
+    # 選擇後要記住，而且 config.ini 的註解和其他設定不變
+    before = open("config.ini", "rb").read()
+    pm.set_printer("FakeOffice")
+    assert PrintManager().detect_label_printer() == "FakeOffice"
+    pm.set_printer("已移除的印表機")
+    assert PrintManager().detect_label_printer() == ""
+    pm.set_printer("")
+    after = open("config.ini", "rb").read()
+    assert after.replace(b"printer_name = ", b"printer_name =") == before, "config.ini 其他內容被改動"
+    try:
+        pm._send_zpl_to_printer(zpl)
+        raise SystemExit("沒選標籤機卻顯示成功")
+    except PrintManagerError as e:
+        print("no printer:", e)
 
 # 用假的 DLL 檢查讀卡流程：開埠 → 讀卡 → 關埠，失敗時也要關埠
 import ctypes
@@ -222,5 +271,40 @@ app.card_reader.pcsc = pcsc_reader.PCSCReader(FakeWinscard(0x8010000B))
 read(0, expected_calls=())
 assert len(dialogs) == 1 and "其他程式使用" in dialogs[0][0], dialogs
 print("read flow OK")
+
+if target:
+    # 印表機暫停時：不能顯示成功、不能留下記錄、工作要從佇列取消、單號留在清單；恢復後可以印出
+    def records():
+        return app.record_manager.get_today_records()
+
+    app.printer_var.set("FakeZebra")
+    app._on_printer_selected()
+    app.order_tree.insert("", "end", values=("DLO1234567", "04黃頭管(SST)", 2))
+    app.order_tree.insert("", "end", values=("DLO7654321", "07紫頭管3mL", 1))
+    count = len(records())
+    control_printer("FakeZebra", win32print.PRINTER_CONTROL_PAUSE)
+    dialogs.clear()
+    app.print_labels()
+    print("paused:", dialogs)
+    assert len(dialogs) == 1 and "已暫停列印" in dialogs[0][0], dialogs
+    assert "列印失敗" in app.status_text.get()
+    assert len(app.order_tree.get_children()) == 2 and len(records()) == count
+    for _ in range(20):
+        if not queued_jobs("FakeZebra"):
+            break
+        time.sleep(0.5)
+    assert not queued_jobs("FakeZebra"), "失敗的工作還留在佇列"
+
+    control_printer("FakeZebra", win32print.PRINTER_CONTROL_RESUME)
+    dialogs.clear()
+    app.print_labels()
+    assert not dialogs, dialogs
+    assert "已送出 3 張" in app.status_text.get(), app.status_text.get()
+    assert not app.order_tree.get_children() and len(records()) == count + 2
+    assert os.path.getsize(target) > 0
+    log = open("logs/app_log.log", encoding="utf-8").read()
+    assert "測試病人" not in log and "A123456789" not in log, "日誌含有病人資料"
+    pm.set_printer("")
+    print("print flow OK")
 root.destroy()
 print("OK")
