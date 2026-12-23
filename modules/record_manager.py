@@ -2,7 +2,7 @@
 import csv
 import datetime
 import os
-from .logger import logger
+from .logger import logger, mask_name
 
 class RecordManagerError(Exception):
     """記錄檔管理錯誤"""
@@ -86,7 +86,7 @@ class RecordManager:
                 ]
                 writer.writerow(row)
             
-            logger.info(f"記錄成功: {operation_type} - {patient_data.get('name')} - {print_count} 張")
+            logger.info(f"記錄成功: {operation_type} - {mask_name(patient_data.get('name'))} - {print_count} 張")
             
         except Exception as e:
             logger.error(f"寫入記錄檔失敗: {e}")

@@ -1,0 +1,8 @@
+# Windows 7 免安裝版內含的套件（支援 Python 3.8 的最後版本，不要升級）
+reportlab==4.4.3
+python-barcode==0.16.0
+Pillow==10.4.0
+sv-ttk==2.6.0
+pywin32==311
+pyserial==3.5
+charset-normalizer==3.5.3

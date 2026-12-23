@@ -6,7 +6,7 @@ import subprocess
 import platform
 import configparser
 import io
-from .logger import logger
+from .logger import logger, mask_name
 
 try:
     # 修正 reportlab 與新版 Python 的相容性問題
@@ -96,15 +96,33 @@ except ImportError:
     IMAGE_AVAILABLE = False
     logger.warning("python-barcode 未安裝，將使用文字模擬條碼")
 
+# Windows 列印佇列的狀態碼
+ERROR_INVALID_PARAMETER = 87  # 工作已不在佇列中
+JOB_DONE = 0x80 | 0x1000  # PRINTED | COMPLETE
+PRINTER_ATTRIBUTE_WORK_OFFLINE = 0x400
+PRINTER_STATUS_OFFLINE = 0x80 | 0x1000  # OFFLINE | NOT_AVAILABLE
+STATUS_PROBLEMS = (
+    # (說明, 工作狀態, 印表機狀態)
+    ("缺紙", 0x40, 0x10),
+    ("卡紙", 0, 0x8),
+    ("上蓋沒有關好", 0, 0x400000),
+    ("離線", 0x20, PRINTER_STATUS_OFFLINE),
+    ("已暫停列印", 0x1, 0x1),
+    ("需要人員處理", 0x400, 0x100000),
+    ("發生錯誤", 0x2 | 0x200, 0x2),
+)
+PROBLEM_SECONDS = 3
+JOB_TIMEOUT_SECONDS = 15
+
 class PrintManagerError(Exception):
     """列印管理錯誤"""
-    pass
+    sent = 0  # 失敗前已送出的張數
 
 class PrintManager:
     def __init__(self):
         # 讀取配置檔案
         self.config = configparser.ConfigParser()
-        self.config.read('config.ini', encoding='utf-8')
+        self.config.read('config.ini', encoding='utf-8-sig')
         
         # 條碼設定
         self.use_barcode = self.config.getboolean('標籤設定', 'use_barcode', fallback=True)
@@ -126,7 +144,9 @@ class PrintManager:
         self.label_width_mm = label_width_mm
         self.label_height_mm = label_height_mm
         self.print_mode = self.config.get('印表機設定', 'print_mode', fallback='pdf')
-        self.use_default_printer = self.config.getboolean('印表機設定', 'use_default_printer', fallback=True)
+        # config.ini 指定的標籤機（通常留空，由程式自動尋找 Zebra）
+        self.fixed_printer_name = self.config.get('印表機設定', 'printer_name', fallback='', raw=True).strip()
+        self.printer_name = ""  # 目前使用的標籤機，由 find_label_printer 決定
         self.show_print_dialog = self.config.getboolean('印表機設定', 'show_print_dialog', fallback=True)
         
         # 嘗試註冊中文字體 (如果有的話)
@@ -160,7 +180,9 @@ class PrintManager:
             # 優先使用標準微軟正黑體，如果找不到則嘗試粗體版本
             font_paths = [
                 "C:/Windows/Fonts/msjh.ttc",   # 微軟正黑體（標準版）
+                "C:/Windows/Fonts/msjh.ttf",   # Windows 7 的檔名
                 "C:/Windows/Fonts/msjhbd.ttc", # 微軟正黑體（粗體版，備用）
+                "C:/Windows/Fonts/msjhbd.ttf", # Windows 7 的檔名
             ]
             
             for font_path in font_paths:
@@ -199,6 +221,8 @@ class PrintManager:
             
             # 粗體字型（姓名列使用），找不到時使用一般字型
             bold_path = "C:/Windows/Fonts/msjhbd.ttc"
+            if not os.path.exists(bold_path):
+                bold_path = "C:/Windows/Fonts/msjhbd.ttf"  # Windows 7 的檔名
             if os.path.exists(bold_path):
                 try:
                     pdfmetrics.registerFont(TTFont('ChineseFontBold', bold_path))
@@ -216,7 +240,9 @@ class PrintManager:
             # 優先使用標準微軟正黑體，如果找不到則嘗試粗體版本
             font_paths = [
                 "C:/Windows/Fonts/msjh.ttc",   # 微軟正黑體（標準版）
+                "C:/Windows/Fonts/msjh.ttf",   # Windows 7 的檔名
                 "C:/Windows/Fonts/msjhbd.ttc", # 微軟正黑體（粗體版，備用）
+                "C:/Windows/Fonts/msjhbd.ttf", # Windows 7 的檔名
             ]
             
             for font_path in font_paths:
@@ -238,6 +264,8 @@ class PrintManager:
             
             # 粗體字型（姓名列使用），找不到時使用一般字型
             bold_path = "C:/Windows/Fonts/msjhbd.ttc"
+            if not os.path.exists(bold_path):
+                bold_path = "C:/Windows/Fonts/msjhbd.ttf"  # Windows 7 的檔名
             if os.path.exists(bold_path):
                 try:
                     ImageFont.truetype(bold_path, self.zpl_chinese_font_size)
@@ -557,80 +585,161 @@ class PrintManager:
             logger.error(f"生成 ZPL 標籤失敗: {e}")
             raise PrintManagerError(f"生成 ZPL 標籤失敗: {e}")
 
-    def _send_zpl_to_printer(self, zpl_content):
-        """直接發送 ZPL 內容到 Zebra 印表機"""
+    def list_printers(self):
+        """列出這台電腦的印表機: [{'name', 'driver', 'offline', 'network'}]"""
+        if platform.system() != "Windows":
+            return []
+        import win32print
+        printers = []
         try:
-            system = platform.system()
-            
-            if system == "Windows":
-                # Windows 系統：使用 win32print 發送原始 ZPL 資料到印表機
-                try:
-                    import win32print
-                    import win32api
-                    
-                    # 取得預設印表機
-                    printer_name = win32print.GetDefaultPrinter()
-                    logger.info(f"使用預設印表機: {printer_name}")
-                    
-                    # 開啟印表機
-                    printer_handle = win32print.OpenPrinter(printer_name)
-                    
-                    try:
-                        # 開始列印工作
-                        job_info = ("ZPL Label", None, "RAW")
-                        job_id = win32print.StartDocPrinter(printer_handle, 1, job_info)
-                        win32print.StartPagePrinter(printer_handle)
-                        
-                        # 發送 ZPL 資料
-                        win32print.WritePrinter(printer_handle, zpl_content.encode('utf-8'))
-                        
-                        # 結束列印
-                        win32print.EndPagePrinter(printer_handle)
-                        win32print.EndDocPrinter(printer_handle)
-                        
-                        logger.info(f"ZPL 已直接發送到印表機: {printer_name}")
-                        
-                    finally:
-                        win32print.ClosePrinter(printer_handle)
-                        
-                except ImportError:
-                    logger.warning("win32print 未安裝，改用檔案方式列印")
-                    # 備用方案：建立臨時檔案並發送到印表機
-                    temp_file = tempfile.NamedTemporaryFile(mode='w', suffix='.zpl', delete=False, encoding='utf-8')
-                    temp_file.write(zpl_content)
-                    temp_file.close()
-                    
-                    os.startfile(temp_file.name, "print")
-                    logger.info(f"ZPL 透過檔案發送到印表機: {temp_file.name}")
-                    
-                    # 延遲刪除臨時檔案
-                    import threading
-                    def cleanup():
-                        import time
-                        time.sleep(5)
-                        try:
-                            os.remove(temp_file.name)
-                        except:
-                            pass
-                    threading.Thread(target=cleanup).start()
-                    
-                except Exception as e:
-                    logger.error(f"直接列印 ZPL 失敗: {e}")
-                    raise PrintManagerError(f"直接列印 ZPL 失敗: {e}")
-            else:
-                # 非 Windows 系統：使用 lpr 命令
-                try:
-                    import subprocess
-                    process = subprocess.Popen(['lpr', '-o', 'raw'], stdin=subprocess.PIPE)
-                    process.communicate(input=zpl_content.encode('utf-8'))
-                    logger.info("ZPL 已透過 lpr 發送到印表機")
-                except Exception as e:
-                    logger.error(f"lpr 列印失敗: {e}")
-                    raise PrintManagerError(f"lpr 列印失敗: {e}")
-                    
+            for info in win32print.EnumPrinters(win32print.PRINTER_ENUM_LOCAL, None, 2):
+                printers.append(self._printer_info(info))
         except Exception as e:
-            logger.error(f"發送 ZPL 到印表機失敗: {e}")
-            raise PrintManagerError(f"發送 ZPL 到印表機失敗: {e}")
+            logger.error(f"取得印表機清單失敗: {e}")
+        try:
+            known = {p['name'] for p in printers}
+            for connection in win32print.EnumPrinters(win32print.PRINTER_ENUM_CONNECTIONS, None, 4):
+                name = connection['pPrinterName']
+                if name in known:
+                    continue
+                try:
+                    handle = win32print.OpenPrinter(name)
+                    try:
+                        info = win32print.GetPrinter(handle, 2)
+                    finally:
+                        win32print.ClosePrinter(handle)
+                    printers.append({**self._printer_info(info), 'name': name, 'network': True})
+                except Exception as e:
+                    logger.warning(f"連不到網路印表機 {name}: {e}")
+                    printers.append({'name': name, 'driver': "", 'offline': True, 'network': True})
+        except Exception as e:
+            logger.error(f"取得網路印表機清單失敗: {e}")
+        return printers
+
+    @staticmethod
+    def _printer_info(info):
+        offline = info['Attributes'] & PRINTER_ATTRIBUTE_WORK_OFFLINE or info['Status'] & PRINTER_STATUS_OFFLINE
+        return {'name': info['pPrinterName'], 'driver': info['pDriverName'] or "",
+                'offline': bool(offline), 'network': False}
+
+    @staticmethod
+    def _is_zebra(printer):
+        """名稱或驅動程式看起來是 Zebra 標籤機"""
+        text = f"{printer['name']} {printer['driver']}".lower()
+        return any(word in text for word in ("zebra", "zdesigner", "zpl", "zd42"))
+
+    def find_label_printer(self):
+        """自動尋找 Zebra 標籤機，回傳名稱；找不到時回傳空字串，不會改用其他印表機。
+
+        config.ini 有指定 printer_name 而且存在時優先使用。有多台 Zebra 時依序選：
+        連線中的、直接接在這台電腦的、Windows 預設的、名稱排序最前面的。
+        """
+        printers = self.list_printers()
+        names = [p['name'] for p in printers]
+        self.printer_name = ""
+        if self.fixed_printer_name in names:
+            self.printer_name = self.fixed_printer_name
+        else:
+            if self.fixed_printer_name:
+                logger.warning(f"找不到 config.ini 指定的標籤機「{self.fixed_printer_name}」，改為自動尋找")
+            zebras = [p for p in printers if self._is_zebra(p)]
+            if zebras:
+                default = self._default_printer()
+                zebras.sort(key=lambda p: (p['offline'], p['network'], p['name'] != default, p['name']))
+                self.printer_name = zebras[0]['name']
+        logger.info(f"電腦上的印表機: {printers}，使用的標籤機: {self.printer_name or '找不到'}")
+        return self.printer_name
+
+    @staticmethod
+    def _default_printer():
+        try:
+            import win32print
+            return win32print.GetDefaultPrinter()
+        except Exception:  # 沒有設定預設印表機
+            return ""
+
+    def _send_zpl_to_printer(self, zpl_content):
+        """把 ZPL 原始資料送到標籤機，並等到工作離開 Windows 列印佇列"""
+        if platform.system() != "Windows":
+            try:
+                subprocess.run(['lpr', '-o', 'raw'], input=zpl_content.encode('utf-8'), check=True)
+            except Exception as e:
+                raise PrintManagerError(f"lpr 列印失敗: {e}")
+            logger.info("ZPL 已透過 lpr 發送到印表機")
+            return
+
+        name = self.printer_name
+        if not name:
+            raise PrintManagerError("找不到 Zebra 標籤機")
+        try:
+            import win32print
+            handle = win32print.OpenPrinter(name)
+            try:
+                job_id = win32print.StartDocPrinter(handle, 1, ("ZPL Label", None, "RAW"))
+                win32print.StartPagePrinter(handle)
+                win32print.WritePrinter(handle, zpl_content.encode('utf-8'))
+                win32print.EndPagePrinter(handle)
+                win32print.EndDocPrinter(handle)
+                logger.info(f"ZPL 已放入列印佇列: {name}，工作 {job_id}")
+                self._wait_for_job(win32print, handle, job_id)
+            finally:
+                win32print.ClosePrinter(handle)
+        except PrintManagerError:
+            raise
+        except Exception as e:
+            logger.error(f"直接列印 ZPL 失敗: {e}")
+            raise PrintManagerError(f"無法使用印表機「{name}」: {e}")
+
+    def _wait_for_job(self, win32print, handle, job_id):
+        """等列印工作離開佇列。印表機異常或等太久時取消工作並拋出錯誤，避免之後重複印出。
+
+        工作離開佇列只表示資料已交給印表機，無法確認標籤真的有印出來。
+        """
+        start = time.time()
+        problem_since = None
+        while True:
+            try:
+                status = win32print.GetJob(handle, job_id, 1)['Status']
+            except Exception as e:
+                if getattr(e, 'winerror', None) != ERROR_INVALID_PARAMETER:
+                    raise
+                logger.info(f"列印工作 {job_id} 已離開佇列")
+                return
+            if status & JOB_DONE:
+                logger.info(f"列印工作 {job_id} 已送完，狀態 0x{status:X}")
+                return
+
+            info = win32print.GetPrinter(handle, 2)
+            problem = self._describe_problem(status, info['Status'], info['Attributes'])
+            now = time.time()
+            # 狀態可能只是短暫出現，持續幾秒才當作異常
+            problem_since = (problem_since or now) if problem else None
+            if (problem and now - problem_since >= PROBLEM_SECONDS) or now - start >= JOB_TIMEOUT_SECONDS:
+                break
+            time.sleep(0.2)
+
+        problem = problem or "印表機沒有回應"
+        logger.error(f"列印工作 {job_id} 未完成: {problem}（工作狀態 0x{status:X}，"
+                     f"印表機狀態 0x{info['Status']:X}，屬性 0x{info['Attributes']:X}）")
+        try:
+            win32print.SetJob(handle, job_id, 0, None, win32print.JOB_CONTROL_DELETE)
+        except Exception as e:
+            if getattr(e, 'winerror', None) == ERROR_INVALID_PARAMETER:
+                return  # 取消前剛好送完
+            logger.error(f"取消列印工作失敗: {e}")
+            raise PrintManagerError(f"「{self.printer_name}」{problem}。這張標籤仍在 Windows 列印佇列中，"
+                                    "請先清除佇列再重印，以免重複")
+        raise PrintManagerError(f"「{self.printer_name}」{problem}，這張標籤沒有印出")
+
+    @staticmethod
+    def _describe_problem(job_status, printer_status, attributes):
+        """把 Windows 的工作與印表機狀態轉成說明，正常時回傳 None"""
+        for text, job_flag, printer_flag in STATUS_PROBLEMS:
+            if job_status & job_flag or printer_status & printer_flag:
+                return text
+        if attributes & PRINTER_ATTRIBUTE_WORK_OFFLINE:
+            return "離線"
+        return None
 
     def _send_to_printer(self, filename):
         """發送檔案到印表機"""
@@ -674,8 +783,9 @@ class PrintManager:
         if printer_mode is None:
             printer_mode = "pdf" if self.print_mode.lower() == 'pdf' else "text"
             
-        logger.info(f"開始列印標籤，病人: {patient_data.get('name')}, 張數: {count}, 模式: {printer_mode}")
+        logger.info(f"開始列印標籤，病人: {mask_name(patient_data.get('name'))}, 張數: {count}, 模式: {printer_mode}")
         
+        sent = 0
         try:
             # 根據模式選擇生成方法
             temp_files = []
@@ -686,7 +796,6 @@ class PrintManager:
                         # ZPL 模式：直接生成 ZPL 內容並發送到印表機
                         zpl_content = self._generate_zpl_content(patient_data)
                         self._send_zpl_to_printer(zpl_content)
-                        logger.info(f"ZPL 標籤已直接發送到印表機")
                     elif printer_mode == "pdf":
                         # PDF 模式
                         pdf_failed = False
@@ -721,11 +830,12 @@ class PrintManager:
                         # 發送到印表機
                         self._send_to_printer(temp_file.name)
                     
+                    sent += 1
                     # 給印表機一些處理時間
                     if i < count - 1:  # 最後一張不需要等待
                         time.sleep(1)
                 
-                logger.info(f"成功透過 {printer_mode.upper()} 列印 {count} 張標籤")
+                logger.info(f"已透過 {printer_mode.upper()} 送出 {count} 張標籤")
                 return True
                 
             finally:
@@ -739,8 +849,10 @@ class PrintManager:
                         logger.warning(f"清理臨時檔案失敗 {temp_file}: {e}")
             
         except Exception as e:
-            logger.error(f"列印失敗: {e}")
-            raise PrintManagerError(f"列印失敗: {e}")
+            logger.error(f"列印失敗，已送出 {sent}/{count} 張: {e}")
+            error = PrintManagerError(str(e))
+            error.sent = sent
+            raise error
 
     def test_printer(self, printer_mode="pdf"):
         """測試印表機連線"""

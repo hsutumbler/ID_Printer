@@ -8,8 +8,9 @@ import subprocess
 import configparser
 import serial
 import serial.tools.list_ports
-from .logger import logger
+from .logger import logger, mask_name
 from .nhi_card_dll import NHICardDLL, NHICardDLLError
+from .pcsc_reader import PCSCReader, PCSCError
 
 class CardReaderError(Exception):
     """健保卡讀取錯誤"""
@@ -18,6 +19,7 @@ class CardReaderError(Exception):
 class CardReader:
     def __init__(self, dll_path=None):
         # 初始化讀卡機 SDK
+        self.pcsc = PCSCReader()
         self.is_reading = False
         self.dll_path = dll_path
         self.csfsim_path = None
@@ -29,7 +31,7 @@ class CardReader:
         # 讀取設定檔
         try:
             config = configparser.ConfigParser()
-            config.read('config.ini', encoding='utf-8')
+            config.read('config.ini', encoding='utf-8-sig')
             self.csfsim_path = config.get('健保卡設定', 'csfsim_path', fallback=r"C:\NHI\BIN\csfsim.exe")
             self.offline_mode = config.getboolean('健保卡設定', 'offline_mode', fallback=True)
             self.offline_auto_print = config.getboolean('健保卡設定', 'offline_auto_print', fallback=True)
@@ -181,7 +183,7 @@ class CardReader:
         """更新設定檔中的COM埠"""
         try:
             config = configparser.ConfigParser()
-            config.read('config.ini', encoding='utf-8')
+            config.read('config.ini', encoding='utf-8-sig')
             
             if not config.has_section('健保卡設定'):
                 config.add_section('健保卡設定')
@@ -335,22 +337,36 @@ class CardReader:
     def _simulate_read_card(self):
         """
         讀取健保卡
-        優先使用 DLL 直接呼叫，失敗時使用 csfsim 控制軟體
+        優先使用晶片讀卡機（PC/SC），沒有讀到健保卡時再用 DLL 讀取 COM 埠讀卡機
         """
         logger.info("開始讀取健保卡...")
+        
+        try:
+            pcsc_readers, card_data = self.pcsc.read_card()
+        except PCSCError as e:
+            raise CardReaderError(str(e))
+        if card_data:
+            return card_data
+        no_card_msg = (f"晶片讀卡機沒有讀到健保卡：{'、'.join(pcsc_readers)}\n\n"
+                       "請確認健保卡的晶片方向正確，並插到底後再讀一次。")
+        if pcsc_readers and not self.use_dll:
+            raise CardReaderError(no_card_msg)
         
         # 優先嘗試使用 DLL 直接讀取（使用 hisGetBasicData，參考程式的方法）
         if self.use_dll:
             try:
                 logger.info("使用 DLL 直接讀取健保卡（hisGetBasicData）")
-                card_data = self.nhi_dll.read_card()
-                logger.info(f"DLL 讀取成功，病人: {card_data.get('FULL_NAME', 'N/A')}")
+                card_data = self.nhi_dll.read_card(self.com_port)
+                logger.info(f"DLL 讀取成功，病人: {mask_name(card_data.get('FULL_NAME'))}")
                 return card_data
             except NHICardDLLError as e:
                 # DLL 讀取失敗，拋出更明確的錯誤訊息
                 error_msg = str(e)
                 logger.error(f"健保卡讀取失敗（hisGetBasicData）: {error_msg}")
-                raise CardReaderError(f"健保卡讀取失敗: {error_msg}")
+                if pcsc_readers:
+                    # 有晶片讀卡機時，多半是沒插好卡，不是 COM 埠的問題
+                    error_msg = no_card_msg
+                raise CardReaderError(error_msg)
             except Exception as e:
                 # 其他未知錯誤
                 error_msg = str(e)
@@ -362,7 +378,7 @@ class CardReader:
             try:
                 logger.info("使用 csReadCard 讀取健保卡")
                 card_data = self._read_card_with_csreadcard()
-                logger.info(f"csReadCard 讀取成功，病人: {card_data.get('FULL_NAME', 'N/A')}")
+                logger.info(f"csReadCard 讀取成功，病人: {mask_name(card_data.get('FULL_NAME'))}")
                 return card_data
             except Exception as e:
                 logger.error(f"csReadCard 讀取失敗: {e}")
@@ -409,7 +425,7 @@ class CardReader:
             if result == 0:  # 假設 0 表示成功
                 # 取得回傳的字串資料
                 raw_data = buffer.value.decode('big5', errors='ignore')
-                logger.info(f"csReadCard 回傳原始資料: {repr(raw_data)}")
+                logger.info(f"csReadCard 回傳資料長度: {len(raw_data)}")
                 
                 # 解析資料
                 parsed_data = self._parse_csreadcard_data(raw_data)
@@ -424,7 +440,7 @@ class CardReader:
     def _parse_csreadcard_data(self, raw_data):
         """解析 csReadCard 回傳的資料"""
         try:
-            logger.info(f"開始解析 csReadCard 資料: {repr(raw_data)}")
+            logger.info(f"開始解析 csReadCard 資料")
             
             # 移除空白字符
             data = raw_data.strip()

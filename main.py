@@ -84,7 +84,7 @@ def get_dll_path():
     try:
         import configparser
         config = configparser.ConfigParser()
-        config.read('config.ini', encoding='utf-8')
+        config.read('config.ini', encoding='utf-8-sig')
         
         dll_path = config.get('健保卡設定', 'dll_path', fallback='')
         if dll_path and os.path.exists(dll_path):

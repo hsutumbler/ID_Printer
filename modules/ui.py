@@ -4,7 +4,9 @@ from tkinter import ttk, messagebox, font
 import configparser
 import datetime
 import os
-from .logger import logger
+import queue
+import sys
+from .logger import logger, mask_name
 from .card_reader import CardReader, CardReaderError
 from .data_processor import DataProcessor, DataProcessingError
 from .print_manager import PrintManager, PrintManagerError
@@ -12,6 +14,14 @@ from .record_manager import RecordManager, RecordManagerError
 from .version import APP_TITLE, VERSION_LABEL
 from . import theme
 from .widgets import COLORS, Card, StepHeader, Segmented, StatusPill, OrderList, resolve_tube_color, NO_TUBE
+
+# Windows 7 的字型沒有印表機圖示，會顯示成方框，所以只在較新的系統顯示
+if sys.platform == 'win32' and sys.getwindowsversion() < (6, 2):
+    PRINT_ICON = ""
+else:
+    PRINT_ICON = "🖨  "
+
+PRINTER_WARNING_COLOR = '#b42318'
 
 class MedicalCardApp:
     def __init__(self, root, dll_path=None):
@@ -170,8 +180,14 @@ class MedicalCardApp:
         self.show_page()
         
         # 版本號標籤 - 放在主視窗右下方
-        tk.Label(self.root, text=VERSION_LABEL, bg=COLORS['app_bg'], fg=COLORS['faint'],
-                 font=(f, 8)).place(relx=1.0, rely=1.0, anchor='se', x=-8, y=-2)
+        tk.Label(self.root, text=self._load_version_label(), bg=COLORS['app_bg'], fg=COLORS['faint'],
+                 font=(f, 10)).place(relx=1.0, rely=1.0, anchor='se', x=-8, y=-2)
+
+    def _load_version_label(self):
+        """右下角顯示的版次，由使用者在 config.ini 的「版次」填寫"""
+        config = configparser.ConfigParser()
+        config.read('config.ini', encoding='utf-8-sig')
+        return config.get('系統設定', '版次', fallback=VERSION_LABEL, raw=True).strip()
 
     def create_main_page(self, page):
         """主畫面：左欄病人資料，右欄掃描檢驗單與列印"""
@@ -262,7 +278,7 @@ class MedicalCardApp:
     def _load_order_settings(self):
         """從 config.ini 讀取採檢管清單與列印張數設定"""
         config = configparser.ConfigParser()
-        config.read('config.ini', encoding='utf-8')
+        config.read('config.ini', encoding='utf-8-sig')
         
         # 每行一種採檢管，格式「名稱 | 管色」，管色可省略
         raw_tubes = config.get('採檢管設定', 'tube_types', fallback='')
@@ -341,10 +357,15 @@ class MedicalCardApp:
         bar.pack(fill='x')
         StepHeader(bar, 3, "列印", f).pack(side='left')
         
+        # 顯示自動找到的 Zebra 標籤機
+        self.printer_hint = tk.Label(print_bar, bg=COLORS['card_bg'], font=(f, 10), anchor='w')
+        self.printer_hint.pack(fill='x', pady=(10, 0))
+        self._find_printer()
+        
         # 一律使用大標籤機（ZPL）列印
         self.printer_mode_var = tk.StringVar(value="zpl")
         
-        self.print_button = ttk.Button(bar, text="🖨  列印標籤", command=self.print_labels,
+        self.print_button = ttk.Button(bar, text=f"{PRINT_ICON}列印標籤", command=self.print_labels,
                                        state=tk.DISABLED)
         self.print_button.pack(side='right', ipadx=10)
         
@@ -368,6 +389,23 @@ class MedicalCardApp:
         self.order_tree.bind('<Delete>', lambda event: self.delete_selected_orders())
         
         self._on_orders_changed()
+
+    def _find_printer(self):
+        """尋找 Zebra 標籤機並顯示名稱，回傳是否找到"""
+        name = self.print_manager.find_label_printer()
+        if name:
+            self.printer_hint.config(text=f"標籤機：{name}", fg=COLORS['muted'])
+        else:
+            self.printer_hint.config(text="找不到 Zebra 標籤機", fg=PRINTER_WARNING_COLOR)
+        return bool(name)
+
+    def _check_printer(self):
+        """列印前重新尋找標籤機，找不到就不列印，避免送到其他印表機"""
+        if self._find_printer() or sys.platform != 'win32':
+            return True
+        messagebox.showerror("找不到標籤機", "這台電腦找不到 Zebra 標籤機，所以沒有列印。\n\n"
+                             "請確認標籤機的電源與連接線，並確認 Windows 的印表機清單裡有這台標籤機。")
+        return False
 
     def _on_order_list_edited(self, edited=None):
         """清單中的單號被修改或刪除"""
@@ -529,7 +567,7 @@ class MedicalCardApp:
         # 匯出與列印按鈕放在右下角（需在表格之前 pack 才能保留底部空間）
         bottom = tk.Frame(stats_card, bg=COLORS['card_bg'])
         bottom.pack(side='bottom', fill='x', pady=(14, 0))
-        ttk.Button(bottom, text="🖨  列印", command=self.reprint_selected_labels, width=8).pack(side='right')
+        ttk.Button(bottom, text=f"{PRINT_ICON}列印", command=self.reprint_selected_labels, width=8).pack(side='right')
         ttk.Button(bottom, text="匯出", command=self.export_today_complete_data, width=8).pack(side='right', padx=(0, 12))
         
         self.records_tree, self.records_data = self._create_records_table(stats_card, 'browse')
@@ -604,10 +642,22 @@ class MedicalCardApp:
             logger.info("使用者點擊讀取健保卡按鈕")
 
             # 在單獨的執行緒中執行讀卡，避免 UI 阻塞
+            # 背景執行緒不能操作畫面，結果先放進佇列，再由主執行緒更新
+            results = queue.Queue()
             self.card_reader.read_patient_info(
-                callback=self._on_read_success,
-                error_callback=self._on_read_error
+                callback=lambda data: results.put((self._on_read_success, data)),
+                error_callback=lambda error: results.put((self._on_read_error, error))
             )
+            self._poll_read_result(results)
+
+    def _poll_read_result(self, results):
+        """在主執行緒等待讀卡結果"""
+        try:
+            handler, value = results.get_nowait()
+        except queue.Empty:
+            self.root.after(100, self._poll_read_result, results)
+            return
+        handler(value)
 
     def _on_read_success(self, raw_data):
         """讀卡成功回調"""
@@ -651,7 +701,7 @@ class MedicalCardApp:
             # 更新統計
             self.update_statistics()
             
-            logger.info(f"讀取健保卡成功，病人: {processed_data['name']}")
+            logger.info(f"讀取健保卡成功，病人: {mask_name(processed_data['name'])}")
             
         except DataProcessingError as e:
             self._on_read_error(e)
@@ -779,16 +829,13 @@ class MedicalCardApp:
         """讀卡失敗回調"""
         error_msg = str(error)
         
-        # 截短錯誤訊息以避免狀態列過長
-        short_error = error_msg
+        # 狀態列只顯示第一行，並截短以避免過長
+        short_error = error_msg.split("\n")[0]
         if len(short_error) > 50:
             short_error = short_error[:47] + "..."
             
         # 在狀態列顯示簡短錯誤訊息
         self.status_text.set(f"讀取失敗: {short_error}")
-        
-        # 簡單顯示錯誤訊息，只有確認按鈕
-        messagebox.showerror("無法讀取健保卡", "讀取健保卡失敗，請檢查健保卡是否正確插入。")
         
         logger.error(f"讀取健保卡失敗: {error_msg}")
         
@@ -797,6 +844,9 @@ class MedicalCardApp:
             self.read_button.config(state=tk.NORMAL)
         self.current_patient_data = None
         self._update_print_button_state()
+        
+        # 按鈕恢復後才顯示訊息，視窗沒被注意到時仍可重新讀卡
+        messagebox.showerror("無法讀取健保卡", error_msg, parent=self.root)
 
     def _on_note_change(self, *args):
         """當備註欄位變更時，限制字數"""
@@ -843,6 +893,9 @@ class MedicalCardApp:
             messagebox.showwarning("列印錯誤", "請先讀取健保卡資料")
             return
         
+        if not self._check_printer():
+            return
+        
         orders = self._get_orders()
         direct_print = not orders
         if direct_print:
@@ -870,7 +923,7 @@ class MedicalCardApp:
         
         printed_orders = 0
         printed_labels = 0
-        failed = []
+        failed = None
         
         try:
             for order in orders:
@@ -882,43 +935,55 @@ class MedicalCardApp:
                 print_data["order_no"] = order["order_no"]
                 print_data["tube"] = "" if order["tube"] == NO_TUBE else order["tube"]
                 
+                sent = order["copies"]
                 try:
                     self.print_manager.print_labels(print_data, order["copies"], printer_mode)
                 except Exception as e:
-                    failed.append((order_label, str(e)))
+                    failed = (order_label, str(e))
+                    sent = getattr(e, 'sent', 0)
                     logger.error(f"列印 {order_label} 失敗: {e}")
-                    continue
                 
-                # 已印出的單號從清單移除，失敗的留在清單中可再按一次列印
+                # 已送出的從清單移除；失敗的留著，張數改成還沒印的數量，可再按一次列印
+                remaining = order["copies"] - sent
                 if order["item_id"] is not None:
-                    self.order_tree.delete(order["item_id"])
+                    if remaining:
+                        self.order_tree.item(order["item_id"], values=(order["order_no"], order["tube"], remaining))
+                    else:
+                        self.order_tree.delete(order["item_id"])
+                elif remaining:
+                    self.copies_var.set(remaining)
                 else:
                     self._reset_input_row()
-                printed_orders += 1
-                printed_labels += order["copies"]
+                printed_labels += sent
                 
-                # 記錄列印事件（每筆單號一筆記錄）
-                print_time = datetime.datetime.now().strftime("%Y/%m/%d %H:%M:%S")
-                try:
-                    self.record_manager.log_operation(print_data, print_time, order["copies"], "列印")
-                except RecordManagerError as e:
-                    logger.warning(f"記錄列印事件失敗: {e}")
+                # 記錄列印事件（每筆單號一筆記錄），只記實際送出的張數
+                if sent:
+                    print_time = datetime.datetime.now().strftime("%Y/%m/%d %H:%M:%S")
+                    try:
+                        self.record_manager.log_operation(print_data, print_time, sent, "列印")
+                    except RecordManagerError as e:
+                        logger.warning(f"記錄列印事件失敗: {e}")
+                
+                # 印表機有問題時後面的單號也印不出來，先停下來
+                if failed:
+                    break
+                printed_orders += 1
             
             self.update_statistics()
             
             if not failed:
-                self.status_text.set(f"列印完成！共列印 {printed_labels} 張標籤")
-                logger.info(f"列印成功，病人: {patient_print_data.get('name')}，共 {printed_orders} 筆單號、{printed_labels} 張")
+                self.status_text.set(f"已送出 {printed_labels} 張到「{self.print_manager.printer_name}」，請確認標籤有印出來")
+                logger.info(f"列印資料已送出，病人: {mask_name(patient_print_data.get('name'))}，"
+                            f"共 {printed_orders} 筆單號、{printed_labels} 張")
             else:
-                error_msg = "\n".join(f"{order_no}: {err}" for order_no, err in failed)
-                short_error = failed[0][1]
-                if len(short_error) > 40:
-                    short_error = short_error[:37] + "..."
-                self.status_text.set(f"列印失敗 {len(failed)} 筆: {short_error}")
+                order_label, error_msg = failed
+                self.status_text.set(f"列印失敗，已送出 {printed_labels} 張，還有 {total_labels - printed_labels} 張沒印")
                 messagebox.showerror(
-                    "列印錯誤",
-                    f"已列印 {printed_orders} 筆，失敗 {len(failed)} 筆"
-                    f"（{'輸入的內容仍保留' if direct_print else '失敗的單號仍留在清單中'}）:\n{error_msg}"
+                    "列印失敗",
+                    f"{order_label}：{error_msg}\n\n"
+                    f"已送出 {printed_labels} 張，還有 {total_labels - printed_labels} 張沒印"
+                    f"（{'輸入的內容仍保留' if direct_print else '沒印的單號仍留在清單中'}）。\n"
+                    "處理好印表機後，再按一次「列印標籤」。"
                 )
                 
         finally:
@@ -968,7 +1033,7 @@ class MedicalCardApp:
         
         buttons = tk.Frame(body, bg=bg)
         buttons.pack(fill='x', pady=(20, 0))
-        ok_button = ttk.Button(buttons, text="🖨  列印", command=on_ok, width=8)
+        ok_button = ttk.Button(buttons, text=f"{PRINT_ICON}列印", command=on_ok, width=8)
         ok_button.configure(style=self.print_button.cget('style'))  # 和「列印標籤」同樣的深色主要按鈕
         ok_button.pack(side='right')
         cancel_button = ttk.Button(buttons, text="取消", command=dialog.destroy, width=8)
@@ -1004,7 +1069,7 @@ class MedicalCardApp:
                 return
             
             record = self.records_data.get(selected_items[0])
-            if not record:
+            if not record or not self._check_printer():
                 return
             
             print_data = {
@@ -1027,19 +1092,25 @@ class MedicalCardApp:
                 return  # 按取消就不印
             
             printer_mode = self.printer_mode_var.get()
+            sent = print_count
+            error = None
             try:
                 self.print_manager.print_labels(print_data, print_count, printer_mode)
             except PrintManagerError as e:
-                logger.error(f"補列印失敗: {print_data.get('name', 'N/A')} - {e}")
-                messagebox.showerror("補列印失敗", f"補列印失敗:\n{e}")
-                return
+                logger.error(f"補列印失敗: {mask_name(print_data.get('name'))} - {e}")
+                sent, error = e.sent, e
             
-            print_time = datetime.datetime.now().strftime("%Y/%m/%d %H:%M:%S")
-            try:
-                self.record_manager.log_operation(print_data, print_time, print_count, "補列印")
-            except RecordManagerError as e:
-                logger.warning(f"記錄補列印事件失敗: {e}")
-            self.status_text.set(f"補列印完成！共列印 {print_count} 張標籤")
+            if sent:
+                print_time = datetime.datetime.now().strftime("%Y/%m/%d %H:%M:%S")
+                try:
+                    self.record_manager.log_operation(print_data, print_time, sent, "補列印")
+                except RecordManagerError as e:
+                    logger.warning(f"記錄補列印事件失敗: {e}")
+            if error:
+                self.status_text.set(f"補列印失敗，已送出 {sent} 張，還有 {print_count - sent} 張沒印")
+                messagebox.showerror("補列印失敗", f"{error}\n\n已送出 {sent} 張，還有 {print_count - sent} 張沒印。")
+            else:
+                self.status_text.set(f"已送出 {sent} 張到「{self.print_manager.printer_name}」，請確認標籤有印出來")
             
             self.update_statistics()
             self.refresh_stats_content()
@@ -1382,7 +1453,7 @@ class MedicalCardApp:
         # 讀取配置檔案
         import configparser
         config = configparser.ConfigParser()
-        config.read('config.ini', encoding='utf-8')
+        config.read('config.ini', encoding='utf-8-sig')
         
         # 主要設定區域 - 使用 Grid 佈局以提高可讀性
         settings_notebook = ttk.Notebook(main_frame)
@@ -1764,7 +1835,7 @@ class MedicalCardApp:
                 # 更新統計
                 self.update_statistics()
                 
-                logger.info(f"手動輸入病人資料成功，病人: {processed_data['name']}")
+                logger.info(f"手動輸入病人資料成功，病人: {mask_name(processed_data['name'])}")
                 
                 # 關閉對話框
                 dialog.destroy()

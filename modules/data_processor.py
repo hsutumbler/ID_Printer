@@ -1,6 +1,6 @@
 # 資料處理模組
 import datetime
-from .logger import logger
+from .logger import logger, mask_name
 
 class DataProcessingError(Exception):
     """資料處理錯誤"""
@@ -88,7 +88,7 @@ class DataProcessor:
                 "read_time": datetime.datetime.now().strftime("%Y/%m/%d %H:%M:%S")
             }
             
-            logger.info(f"資料處理完成，病人: {patient_name}")
+            logger.info(f"資料處理完成，病人: {mask_name(patient_name)}")
             return processed_data
             
         except Exception as e:
