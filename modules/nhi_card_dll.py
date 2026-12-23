@@ -221,16 +221,19 @@ class NHICardDLL:
         if result == 0:
             return
         
-        ports = sorted(p.device for p in serial.tools.list_ports.comports())
-        logger.error(f"開啟 COM{port_num} 失敗，電腦上的 COM 埠: {ports}")
+        found = sorted(serial.tools.list_ports.comports(), key=lambda p: p.device)
+        ports = [p.device for p in found]
+        logger.error(f"開啟 COM{port_num} 失敗，電腦上的 COM 埠: {[f'{p.device} {p.description}' for p in found]}")
         if f"COM{port_num}" in ports:
             raise NHICardDLLError(
                 f"無法連接 COM{port_num} 的讀卡機（代碼 {result}）。\n\n請確認：\n"
-                f"1. 讀卡機電源已開啟，而且接在 COM{port_num}\n"
-                "2. 沒有其他程式正在使用讀卡機\n"
-                f"電腦上的 COM 埠：{'、'.join(ports)}")
+                f"1. COM{port_num} 是健保卡讀卡機，不是其他設備\n"
+                "2. 讀卡機電源已開啟，沒有其他程式正在使用\n\n"
+                "這台電腦也沒有偵測到晶片讀卡機。\n"
+                f"電腦上的 COM 埠：{'、'.join(p.description for p in found)}")
         raise NHICardDLLError(
             f"這台電腦沒有 COM{port_num}，找不到讀卡機。\n\n"
+            "也沒有偵測到晶片讀卡機。\n"
             f"電腦上的 COM 埠：{'、'.join(ports) or '無'}\n"
             "請確認讀卡機已接上，並修改 config.ini 的 com_port。")
     

@@ -15,7 +15,10 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 WIN7 = sys.version_info[:2] == (3, 8)
 ARCH = "win7" if WIN7 else "x64" if struct.calcsize("P") == 8 else "x32"
-NAME = f"ID_Printer_{ARCH}"
+sys.path.insert(0, str(REPO))
+from modules.version import VERSION  # noqa: E402
+
+NAME = f"ID_Printer_v{VERSION}_{ARCH}"
 
 LAUNCHER = """@echo off
 cd /d "%~dp0"
@@ -57,15 +60,16 @@ start "" "python\\pythonw.exe" -E -s main.py
 """
 
 CARD_NOTE = {
-    "win7": "這是 Windows 7 專用的 32 位元版，32 和 64 位元的 Windows 7 都能用，可以載入健保卡 DLL。\n"
+    "win7": "這是 Windows 7 專用的 32 位元版，32 和 64 位元的 Windows 7 都能用，晶片讀卡機和 COM 埠讀卡機都可以使用。\n"
             "電腦需要先有 Service Pack 1 和 KB3063858（或較舊的 KB2533623）更新。",
-    "x32": "這是 32 位元版，可以載入健保卡 DLL。櫃台要讀健保卡請用這一版。",
-    "x64": "這是 64 位元版，不能讀健保卡，因為健保卡 DLL（CsHis.dll）是 32 位元。\n"
-           "手工輸入、列印標籤和今日記錄都可以使用。要讀健保卡請改用 ID_Printer_x32。",
+    "x32": "這是 32 位元版，64 位元的 Windows 11 也能執行。\n"
+           "晶片讀卡機和 COM 埠讀卡機都可以使用。",
+    "x64": "這是 64 位元版，只能用晶片讀卡機讀健保卡。\n"
+           "舊式 COM 埠讀卡機的 DLL（CsHis.dll）是 32 位元，請改用 x32 版。",
 }
 
 README = """ID_Printer 免安裝版（{arch}）
-程式版本：{commit}
+程式版本：{version}（{commit}）
 
 {note}
 
@@ -73,6 +77,8 @@ README = """ID_Printer 免安裝版（{arch}）
 1. 把整個 zip 解壓縮到桌面或 D 槽，不要直接在 zip 裡面執行。
 2. 把 Zebra 標籤機設為 Windows 的預設印表機。
 3. 點兩下 ID_Printer.bat 啟動。
+4. 插入健保卡，按「讀取健保卡」。USB 晶片讀卡機會自動偵測。
+   舊式 COM 埠讀卡機要在 config.ini 的 com_port 設定 COM 埠號。
 
 程式沒有出現時
 點兩下 ID_Printer_debug.bat，把視窗裡的訊息截圖。
@@ -154,13 +160,16 @@ def main():
         write_text(app / "ID_Printer_debug.bat", DEBUG_LAUNCHER)
     # Windows 7 內建的解壓縮不支援中文檔名
     write_text(app / ("README.txt" if WIN7 else "使用說明.txt"),
-               README.format(arch=ARCH, commit=commit, note=CARD_NOTE[ARCH]), "utf-8-sig")
+               README.format(arch=ARCH, version=VERSION, commit=commit, note=CARD_NOTE[ARCH]), "utf-8-sig")
 
     zip_path = out / f"{NAME}.zip"
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for f in sorted(app.rglob("*")):
             if f.is_file():
                 z.write(f, f.relative_to(out))
+    if "GITHUB_ENV" in os.environ:
+        with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as f:
+            f.write(f"NAME={NAME}\n")
     print(f"{zip_path} {zip_path.stat().st_size / 1e6:.1f} MB")
 
 

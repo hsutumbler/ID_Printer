@@ -39,7 +39,7 @@ jobs:
         run: |
           pip install -q fonttools
           python -c "from fontTools.ttLib import TTCollection as C; [C(f'C:/Windows/Fonts/{n}.ttc').fonts[0].save(f'C:/Windows/Fonts/{n}.ttf') for n in ('msjh', 'msjhbd')]"
-          $u = "dist\ID_Printer_win7\python\ucrtbase.dll"
+          $u = "dist\$env:NAME\python\ucrtbase.dll"
           (Get-Item $u).VersionInfo.FileVersion
           objdump -p $u | Select-String "DLL Name|subsystem|SubsystemVersion|OSystem"
 
@@ -49,9 +49,9 @@ jobs:
           # 解壓縮到含中文與空白的路徑，並移走原本的 Python，模擬沒安裝 Python 的電腦
           $base = (python -c "import sys; print(sys.base_prefix)")
           $root = "C:\測試 資料夾"
-          Expand-Archive "dist\ID_Printer_${{ matrix.arch }}.zip" $root
+          Expand-Archive "dist\$env:NAME.zip" $root
           Rename-Item $base "$base-hidden"
-          $app = "$root\ID_Printer_${{ matrix.arch }}"
+          $app = "$root\$env:NAME"
           "APP=$app" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
 
           # 用寫到檔案的虛擬印表機接收 ZPL
@@ -93,5 +93,5 @@ jobs:
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
-          name: ID_Printer_${{ matrix.arch }}
-          path: dist/ID_Printer_${{ matrix.arch }}
+          name: ${{ env.NAME }}
+          path: dist/${{ env.NAME }}

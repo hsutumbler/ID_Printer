@@ -102,6 +102,71 @@ class FakeDLL:
         return self.code
 
 
+from modules import pcsc_reader
+
+readers, card_data = pcsc_reader.PCSCReader().read_card()
+print("winscard readers:", readers)
+assert card_data is None
+
+
+class FakeWinscard:
+    """模擬兩台晶片讀卡機：第一台插醫事人員卡，第二台插健保卡"""
+
+    READERS = "Reader A\0Reader B\0\0"
+    PROFILE = ("000012345678".encode() + "測試病人".encode("big5").ljust(20)
+               + b"A1234567890670723M1040929")
+
+    def __init__(self, code=0):
+        self.code, self.open_cards, self.contexts = code, 0, 0
+
+    def SCardEstablishContext(self, scope, r1, r2, context):
+        self.contexts += 1
+        return 0
+
+    def SCardReleaseContext(self, context):
+        self.contexts -= 1
+        return 0
+
+    def SCardListReadersW(self, context, groups, names, size):
+        size._obj.value = len(self.READERS)
+        if names is not None:
+            names[:len(self.READERS)] = self.READERS
+        return 0
+
+    def SCardConnectW(self, context, reader, share, protocols, card, protocol):
+        if reader == "Reader B" and self.code:
+            return self.code
+        card._obj.value, protocol._obj.value = (1 if reader == "Reader A" else 2), 2
+        self.open_cards += 1
+        return 0
+
+    def SCardBeginTransaction(self, card):
+        return 0
+
+    def SCardEndTransaction(self, card, disposition):
+        return 0
+
+    def SCardDisconnect(self, card, disposition):
+        self.open_cards -= 1
+        return 0
+
+    def SCardTransmit(self, card, request, send, send_length, recv_request, received, length):
+        command = bytes(send)
+        if card.value == 1:
+            response = b"\x6a\x82"
+        elif command[1] == 0xA4:
+            assert len(command) == 21 and command[4] == 16
+            response = b"\x90\x00"
+        elif command[1] == 0xCA:
+            response = b"\x61\x39"
+        else:
+            assert command == b"\x00\xc0\x00\x00\x39"
+            response = self.PROFILE + b"\x90\x00"
+        received[:len(response)] = response
+        length._obj.value = len(response)
+        return 0
+
+
 dialogs = []
 main_thread = threading.get_ident()
 
@@ -115,9 +180,11 @@ root, app = ui.create_app(dll_path)
 nhi = NHICardDLL.__new__(NHICardDLL)
 nhi.dll_path, nhi.initialized, nhi.is_gnt_dll, nhi.com_object = "CsHis.dll", True, False, None
 app.card_reader.nhi_dll, app.card_reader.use_dll = nhi, True
+no_pcsc = app.card_reader.pcsc = pcsc_reader.PCSCReader(FakeWinscard())
+no_pcsc.read_card = lambda: ([], None)
 
 
-def read(code):
+def read(code, expected_calls=(("open", 2), ("read",), ("close",))):
     nhi.dll = FakeDLL(code)
     app.start_read_card()
     assert str(app.read_button["state"]) == "disabled"
@@ -126,7 +193,7 @@ def read(code):
         root.update()
         time.sleep(0.02)
     assert str(app.read_button["state"]) == "normal", "讀卡後按鈕沒有恢復"
-    assert nhi.dll.calls == [("open", 2), ("read",), ("close",)], nhi.dll.calls
+    assert nhi.dll.calls == list(expected_calls), nhi.dll.calls
 
 
 read(0)
@@ -136,6 +203,24 @@ for code, text in ((4000, "沒有回應"), (4013, "沒有插入健保卡"), (499
     dialogs.clear()
     read(code)
     assert len(dialogs) == 1 and text in dialogs[0][0] and dialogs[0][1:] == (True, "normal"), dialogs
+
+# 晶片讀卡機：讀到健保卡就不使用 DLL；沒插卡時改試 DLL，並提示插卡
+card = FakeWinscard()
+app.card_reader.pcsc = pcsc_reader.PCSCReader(card)
+app._clear_data_without_confirm()
+dialogs.clear()
+read(4000, expected_calls=())
+assert not dialogs, dialogs
+assert (app.patient_name_var.get(), app.patient_id_var.get(), app.patient_dob_var.get(),
+        app.patient_sex_var.get()) == ("測試病人", "A123456789", "067/07/23", "男")
+assert (card.open_cards, card.contexts) == (0, 0)
+app.card_reader.pcsc = pcsc_reader.PCSCReader(FakeWinscard(0x8010000C))
+read(4000)
+assert len(dialogs) == 1 and "晶片讀卡機沒有讀到健保卡" in dialogs[0][0], dialogs
+dialogs.clear()
+app.card_reader.pcsc = pcsc_reader.PCSCReader(FakeWinscard(0x8010000B))
+read(0, expected_calls=())
+assert len(dialogs) == 1 and "其他程式使用" in dialogs[0][0], dialogs
 print("read flow OK")
 root.destroy()
 print("OK")
