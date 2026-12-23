@@ -31,7 +31,7 @@ class CardReader:
         # 讀取設定檔
         try:
             config = configparser.ConfigParser()
-            config.read('config.ini', encoding='utf-8')
+            config.read('config.ini', encoding='utf-8-sig')
             self.csfsim_path = config.get('健保卡設定', 'csfsim_path', fallback=r"C:\NHI\BIN\csfsim.exe")
             self.offline_mode = config.getboolean('健保卡設定', 'offline_mode', fallback=True)
             self.offline_auto_print = config.getboolean('健保卡設定', 'offline_auto_print', fallback=True)
@@ -183,7 +183,7 @@ class CardReader:
         """更新設定檔中的COM埠"""
         try:
             config = configparser.ConfigParser()
-            config.read('config.ini', encoding='utf-8')
+            config.read('config.ini', encoding='utf-8-sig')
             
             if not config.has_section('健保卡設定'):
                 config.add_section('健保卡設定')

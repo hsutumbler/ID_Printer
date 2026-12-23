@@ -180,8 +180,14 @@ class MedicalCardApp:
         self.show_page()
         
         # 版本號標籤 - 放在主視窗右下方
-        tk.Label(self.root, text=VERSION_LABEL, bg=COLORS['app_bg'], fg=COLORS['faint'],
-                 font=(f, 8)).place(relx=1.0, rely=1.0, anchor='se', x=-8, y=-2)
+        tk.Label(self.root, text=self._load_version_label(), bg=COLORS['app_bg'], fg=COLORS['faint'],
+                 font=(f, 10)).place(relx=1.0, rely=1.0, anchor='se', x=-8, y=-2)
+
+    def _load_version_label(self):
+        """右下角顯示的版次，由使用者在 config.ini 的「版次」填寫"""
+        config = configparser.ConfigParser()
+        config.read('config.ini', encoding='utf-8-sig')
+        return config.get('系統設定', '版次', fallback=VERSION_LABEL, raw=True).strip()
 
     def create_main_page(self, page):
         """主畫面：左欄病人資料，右欄掃描檢驗單與列印"""
@@ -272,7 +278,7 @@ class MedicalCardApp:
     def _load_order_settings(self):
         """從 config.ini 讀取採檢管清單與列印張數設定"""
         config = configparser.ConfigParser()
-        config.read('config.ini', encoding='utf-8')
+        config.read('config.ini', encoding='utf-8-sig')
         
         # 每行一種採檢管，格式「名稱 | 管色」，管色可省略
         raw_tubes = config.get('採檢管設定', 'tube_types', fallback='')
@@ -351,19 +357,10 @@ class MedicalCardApp:
         bar.pack(fill='x')
         StepHeader(bar, 3, "列印", f).pack(side='left')
         
-        # 標籤機選擇，記在 config.ini 供下次使用
-        printer_row = tk.Frame(print_bar, bg=COLORS['card_bg'])
-        printer_row.pack(fill='x', pady=(12, 0))
-        tk.Label(printer_row, text="標籤機", bg=COLORS['card_bg'], fg=COLORS['muted'],
-                 font=(f, 10)).pack(side='left', padx=(0, 8))
-        self.printer_var = tk.StringVar(value=self.print_manager.detect_label_printer())
-        self.printer_combo = ttk.Combobox(printer_row, textvariable=self.printer_var, state='readonly',
-                                          font=(f, 11), width=28, postcommand=self._refresh_printers)
-        self.printer_combo.pack(side='left')
-        self.printer_combo.bind('<<ComboboxSelected>>', self._on_printer_selected)
-        self.printer_hint = tk.Label(printer_row, bg=COLORS['card_bg'], font=(f, 10), anchor='w')
-        self.printer_hint.pack(side='left', fill='x', expand=True, padx=(10, 0))
-        self._update_printer_hint()
+        # 顯示自動找到的 Zebra 標籤機
+        self.printer_hint = tk.Label(print_bar, bg=COLORS['card_bg'], font=(f, 10), anchor='w')
+        self.printer_hint.pack(fill='x', pady=(10, 0))
+        self._find_printer()
         
         # 一律使用大標籤機（ZPL）列印
         self.printer_mode_var = tk.StringVar(value="zpl")
@@ -393,33 +390,21 @@ class MedicalCardApp:
         
         self._on_orders_changed()
 
-    def _refresh_printers(self):
-        """展開選單時重新取得印表機清單"""
-        self.printer_combo.config(values=[name for name, _ in self.print_manager.list_printers()])
-
-    def _on_printer_selected(self, event=None):
-        self.print_manager.set_printer(self.printer_var.get())
-        self.printer_combo.selection_clear()
-        self._update_printer_hint()
-
-    def _update_printer_hint(self):
-        """顯示驅動程式名稱，看起來不是 Zebra 標籤機時提醒"""
-        name = self.printer_var.get()
-        if not name:
-            self.printer_hint.config(text="請選擇標籤機", fg=PRINTER_WARNING_COLOR)
-            return
-        driver = self.print_manager.get_printer_driver(name)
-        if self.print_manager.looks_like_label_printer(name, driver):
-            self.printer_hint.config(text=driver, fg=COLORS['muted'])
+    def _find_printer(self):
+        """尋找 Zebra 標籤機並顯示名稱，回傳是否找到"""
+        name = self.print_manager.find_label_printer()
+        if name:
+            self.printer_hint.config(text=f"標籤機：{name}", fg=COLORS['muted'])
         else:
-            self.printer_hint.config(text=f"⚠ 可能不是 Zebra 標籤機：{driver or '驅動程式不明'}",
-                                     fg=PRINTER_WARNING_COLOR)
+            self.printer_hint.config(text="找不到 Zebra 標籤機", fg=PRINTER_WARNING_COLOR)
+        return bool(name)
 
-    def _check_printer_selected(self):
-        """沒選標籤機就不列印，避免送到其他印表機"""
-        if self.printer_var.get() or sys.platform != 'win32':
+    def _check_printer(self):
+        """列印前重新尋找標籤機，找不到就不列印，避免送到其他印表機"""
+        if self._find_printer() or sys.platform != 'win32':
             return True
-        messagebox.showwarning("尚未選擇標籤機", "請先在畫面下方的「標籤機」選擇要使用的標籤機")
+        messagebox.showerror("找不到標籤機", "這台電腦找不到 Zebra 標籤機，所以沒有列印。\n\n"
+                             "請確認標籤機的電源與連接線，並確認 Windows 的印表機清單裡有這台標籤機。")
         return False
 
     def _on_order_list_edited(self, edited=None):
@@ -908,7 +893,7 @@ class MedicalCardApp:
             messagebox.showwarning("列印錯誤", "請先讀取健保卡資料")
             return
         
-        if not self._check_printer_selected():
+        if not self._check_printer():
             return
         
         orders = self._get_orders()
@@ -987,7 +972,7 @@ class MedicalCardApp:
             self.update_statistics()
             
             if not failed:
-                self.status_text.set(f"已送出 {printed_labels} 張到「{self.printer_var.get()}」，請確認標籤有印出來")
+                self.status_text.set(f"已送出 {printed_labels} 張到「{self.print_manager.printer_name}」，請確認標籤有印出來")
                 logger.info(f"列印資料已送出，病人: {mask_name(patient_print_data.get('name'))}，"
                             f"共 {printed_orders} 筆單號、{printed_labels} 張")
             else:
@@ -1084,7 +1069,7 @@ class MedicalCardApp:
                 return
             
             record = self.records_data.get(selected_items[0])
-            if not record or not self._check_printer_selected():
+            if not record or not self._check_printer():
                 return
             
             print_data = {
@@ -1125,7 +1110,7 @@ class MedicalCardApp:
                 self.status_text.set(f"補列印失敗，已送出 {sent} 張，還有 {print_count - sent} 張沒印")
                 messagebox.showerror("補列印失敗", f"{error}\n\n已送出 {sent} 張，還有 {print_count - sent} 張沒印。")
             else:
-                self.status_text.set(f"已送出 {sent} 張到「{self.printer_var.get()}」，請確認標籤有印出來")
+                self.status_text.set(f"已送出 {sent} 張到「{self.print_manager.printer_name}」，請確認標籤有印出來")
             
             self.update_statistics()
             self.refresh_stats_content()
@@ -1468,7 +1453,7 @@ class MedicalCardApp:
         # 讀取配置檔案
         import configparser
         config = configparser.ConfigParser()
-        config.read('config.ini', encoding='utf-8')
+        config.read('config.ini', encoding='utf-8-sig')
         
         # 主要設定區域 - 使用 Grid 佈局以提高可讀性
         settings_notebook = ttk.Notebook(main_frame)

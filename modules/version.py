@@ -5,7 +5,7 @@
 
 # 版本號
 VERSION_MAJOR = 2
-VERSION_MINOR = 2
+VERSION_MINOR = 3
 VERSION_PATCH = 0
 
 # 版本字串
@@ -17,7 +17,7 @@ VERSION_DATE = "20261223"
 # 完整版本字串（用於顯示）
 VERSION_STRING = f"v{VERSION}"
 
-# 詳細版本字串（用於標籤顯示）
+# config.ini 沒有填「版次」時，右下角顯示的文字
 VERSION_LABEL = f"Ver_{VERSION_MAJOR}_{VERSION_DATE}"
 
 # 應用程式名稱

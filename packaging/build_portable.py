@@ -76,7 +76,7 @@ README = """ID_Printer 免安裝版（{arch}）
 使用步驟
 1. 把整個 zip 解壓縮到桌面或 D 槽，不要直接在 zip 裡面執行。
 2. 點兩下 ID_Printer.bat 啟動。
-3. 第一次使用時，在畫面下方的「標籤機」選擇 Zebra 標籤機，程式會記住。
+3. 程式會自動尋找 Zebra 標籤機，名稱顯示在畫面下方，不需要設定。
 4. 插入健保卡，按「讀取健保卡」。USB 晶片讀卡機會自動偵測。
    舊式 COM 埠讀卡機要在 config.ini 的 com_port 設定 COM 埠號。
 
@@ -85,7 +85,8 @@ README = """ID_Printer 免安裝版（{arch}）
 如果 Windows 或防毒軟體顯示已封鎖，請聯絡資訊室協助放行。
 
 資料夾說明
-config.ini  設定（採檢管清單、讀卡機 COM 埠等）
+config.ini  設定，用記事本開啟修改，存檔後重新開啟程式
+            右下角的版次在 [系統設定] 的「版次」
 records     每天的列印記錄，內含病人資料
 logs        程式執行記錄，可能含病人資料
 更新版本時，請把舊資料夾的 config.ini 和 records 複製到新資料夾。

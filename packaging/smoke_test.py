@@ -102,28 +102,33 @@ def control_printer(name, command):
 
 target = sys.argv[1] if len(sys.argv) > 1 else None
 if target:
-    # 預設印表機是另一台，沒選過標籤機時要自動選到 FakeZebra
+    # 預設印表機是另一台，要自動找到 FakeZebra
     assert win32print.GetDefaultPrinter() == "FakeOffice"
-    print("printers:", pm.list_printers())
-    assert not pm.printer_name
-    assert pm.detect_label_printer() == "FakeZebra"
+    assert pm.find_label_printer() == "FakeZebra"
     pm._send_zpl_to_printer(zpl)
     wait_for_file(target)
     assert not queued_jobs("FakeZebra") and not queued_jobs("FakeOffice")
     print("ZPL received by printer port:", len(expected), "bytes")
 
-    # 選擇後要記住，而且 config.ini 的註解和其他設定不變
-    before = open("config.ini", "rb").read()
-    pm.set_printer("FakeOffice")
-    assert PrintManager().detect_label_printer() == "FakeOffice"
-    pm.set_printer("已移除的印表機")
-    assert PrintManager().detect_label_printer() == ""
-    pm.set_printer("")
-    after = open("config.ini", "rb").read()
-    assert after.replace(b"printer_name = ", b"printer_name =") == before, "config.ini 其他內容被改動"
+    # 多台 Zebra 時先選連線中的，再選直接連接的；沒有 Zebra 時不能改用其他印表機
+    def printer(name, driver="", offline=False, network=False):
+        return {"name": name, "driver": driver, "offline": offline, "network": network}
+
+    office = printer("FakeOffice", "Apeos C3530")
+    pm.list_printers = lambda: [
+        office, printer("A Zebra", offline=True), printer(r"\\srv\Zebra", network=True),
+        printer("標籤", "ZDesigner ZD421-203dpi ZPL"),
+    ]
+    assert pm.find_label_printer() == "標籤"
+    pm.fixed_printer_name = "A Zebra"
+    assert pm.find_label_printer() == "A Zebra"
+    pm.fixed_printer_name = "已移除的印表機"
+    assert pm.find_label_printer() == "標籤"
+    pm.list_printers = lambda: [office]
+    assert pm.find_label_printer() == ""
     try:
         pm._send_zpl_to_printer(zpl)
-        raise SystemExit("沒選標籤機卻顯示成功")
+        raise SystemExit("找不到標籤機卻顯示成功")
     except PrintManagerError as e:
         print("no printer:", e)
 
@@ -225,7 +230,15 @@ def fake_showerror(title, message, **kwargs):
 
 
 ui.messagebox.showerror = ui.messagebox.showwarning = fake_showerror  # 真的對話框會讓測試停住
+# 使用者用 Windows 7 記事本改版次，存檔會加上 BOM
+config_text = open("config.ini", encoding="utf-8").read()
+assert "版次 = Ver_2_20261223" in config_text
+with open("config.ini", "w", encoding="utf-8-sig") as f:
+    f.write(config_text.replace("版次 = Ver_2_20261223", "版次 = 第3版 100%"))
+assert main.get_dll_path() == dll_path
 root, app = ui.create_app(dll_path)
+assert "第3版 100%" in [w.cget("text") for w in root.winfo_children() if w.winfo_class() == "Label"]
+assert app.tube_types, "加上 BOM 後讀不到設定"
 nhi = NHICardDLL.__new__(NHICardDLL)
 nhi.dll_path, nhi.initialized, nhi.is_gnt_dll, nhi.com_object = "CsHis.dll", True, False, None
 app.card_reader.nhi_dll, app.card_reader.use_dll = nhi, True
@@ -281,8 +294,6 @@ if target:
     app.card_reader.pcsc = no_pcsc
     read(0)  # 要有病人資料才能列印
     assert not dialogs and app.current_patient_data, dialogs
-    app.printer_var.set("FakeZebra")
-    app._on_printer_selected()
     app.order_tree.insert("", "end", values=("DLO1234567", "04黃頭管(SST)", 2))
     app.order_tree.insert("", "end", values=("DLO7654321", "07紫頭管3mL", 1))
     count = len(records())
@@ -308,7 +319,12 @@ if target:
     assert os.path.getsize(target) > 0
     log = open("logs/app_log.log", encoding="utf-8").read()
     assert "測試病人" not in log and "A123456789" not in log, "日誌含有病人資料"
-    pm.set_printer("")
+
+    # 找不到 Zebra 時提示並停止，不送到其他印表機
+    app.print_manager.list_printers = lambda: [office]
+    app.print_labels()
+    assert len(dialogs) == 1 and "找不到 Zebra" in dialogs[0][0], dialogs
+    assert len(records()) == count + 2
     print("print flow OK")
 root.destroy()
 print("OK")

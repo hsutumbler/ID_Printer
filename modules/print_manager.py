@@ -6,7 +6,6 @@ import subprocess
 import platform
 import configparser
 import io
-import re
 from .logger import logger, mask_name
 
 try:
@@ -101,12 +100,13 @@ except ImportError:
 ERROR_INVALID_PARAMETER = 87  # 工作已不在佇列中
 JOB_DONE = 0x80 | 0x1000  # PRINTED | COMPLETE
 PRINTER_ATTRIBUTE_WORK_OFFLINE = 0x400
+PRINTER_STATUS_OFFLINE = 0x80 | 0x1000  # OFFLINE | NOT_AVAILABLE
 STATUS_PROBLEMS = (
     # (說明, 工作狀態, 印表機狀態)
     ("缺紙", 0x40, 0x10),
     ("卡紙", 0, 0x8),
     ("上蓋沒有關好", 0, 0x400000),
-    ("離線", 0x20, 0x80 | 0x1000),
+    ("離線", 0x20, PRINTER_STATUS_OFFLINE),
     ("已暫停列印", 0x1, 0x1),
     ("需要人員處理", 0x400, 0x100000),
     ("發生錯誤", 0x2 | 0x200, 0x2),
@@ -122,7 +122,7 @@ class PrintManager:
     def __init__(self):
         # 讀取配置檔案
         self.config = configparser.ConfigParser()
-        self.config.read('config.ini', encoding='utf-8')
+        self.config.read('config.ini', encoding='utf-8-sig')
         
         # 條碼設定
         self.use_barcode = self.config.getboolean('標籤設定', 'use_barcode', fallback=True)
@@ -144,7 +144,9 @@ class PrintManager:
         self.label_width_mm = label_width_mm
         self.label_height_mm = label_height_mm
         self.print_mode = self.config.get('印表機設定', 'print_mode', fallback='pdf')
-        self.printer_name = self.config.get('印表機設定', 'printer_name', fallback='', raw=True).strip()
+        # config.ini 指定的標籤機（通常留空，由程式自動尋找 Zebra）
+        self.fixed_printer_name = self.config.get('印表機設定', 'printer_name', fallback='', raw=True).strip()
+        self.printer_name = ""  # 目前使用的標籤機，由 find_label_printer 決定
         self.show_print_dialog = self.config.getboolean('印表機設定', 'show_print_dialog', fallback=True)
         
         # 嘗試註冊中文字體 (如果有的話)
@@ -584,76 +586,80 @@ class PrintManager:
             raise PrintManagerError(f"生成 ZPL 標籤失敗: {e}")
 
     def list_printers(self):
-        """列出這台電腦的印表機: [(名稱, 驅動程式)]，網路印表機的驅動程式要另外查詢，先留空"""
+        """列出這台電腦的印表機: [{'name', 'driver', 'offline', 'network'}]"""
         if platform.system() != "Windows":
             return []
         import win32print
         printers = []
         try:
             for info in win32print.EnumPrinters(win32print.PRINTER_ENUM_LOCAL, None, 2):
-                printers.append((info['pPrinterName'], info['pDriverName'] or ""))
-            known = {name for name, _ in printers}
-            for info in win32print.EnumPrinters(win32print.PRINTER_ENUM_CONNECTIONS, None, 4):
-                if info['pPrinterName'] not in known:
-                    printers.append((info['pPrinterName'], ""))
+                printers.append(self._printer_info(info))
         except Exception as e:
             logger.error(f"取得印表機清單失敗: {e}")
+        try:
+            known = {p['name'] for p in printers}
+            for connection in win32print.EnumPrinters(win32print.PRINTER_ENUM_CONNECTIONS, None, 4):
+                name = connection['pPrinterName']
+                if name in known:
+                    continue
+                try:
+                    handle = win32print.OpenPrinter(name)
+                    try:
+                        info = win32print.GetPrinter(handle, 2)
+                    finally:
+                        win32print.ClosePrinter(handle)
+                    printers.append({**self._printer_info(info), 'name': name, 'network': True})
+                except Exception as e:
+                    logger.warning(f"連不到網路印表機 {name}: {e}")
+                    printers.append({'name': name, 'driver': "", 'offline': True, 'network': True})
+        except Exception as e:
+            logger.error(f"取得網路印表機清單失敗: {e}")
         return printers
 
-    def get_printer_driver(self, name):
-        """查詢印表機的驅動程式名稱，查不到時回傳空字串"""
-        try:
-            import win32print
-            handle = win32print.OpenPrinter(name)
-            try:
-                return win32print.GetPrinter(handle, 2)['pDriverName'] or ""
-            finally:
-                win32print.ClosePrinter(handle)
-        except Exception as e:
-            logger.warning(f"查不到印表機 {name} 的驅動程式: {e}")
-            return ""
+    @staticmethod
+    def _printer_info(info):
+        offline = info['Attributes'] & PRINTER_ATTRIBUTE_WORK_OFFLINE or info['Status'] & PRINTER_STATUS_OFFLINE
+        return {'name': info['pPrinterName'], 'driver': info['pDriverName'] or "",
+                'offline': bool(offline), 'network': False}
 
     @staticmethod
-    def looks_like_label_printer(name, driver):
-        """名稱或驅動程式看起來像 Zebra 標籤機"""
-        text = f"{name} {driver}".lower()
+    def _is_zebra(printer):
+        """名稱或驅動程式看起來是 Zebra 標籤機"""
+        text = f"{printer['name']} {printer['driver']}".lower()
         return any(word in text for word in ("zebra", "zdesigner", "zpl", "zd42"))
 
-    def detect_label_printer(self):
-        """上次選擇的標籤機仍存在就沿用；沒選過時，只有一台像標籤機才自動選，否則留給使用者選"""
+    def find_label_printer(self):
+        """自動尋找 Zebra 標籤機，回傳名稱；找不到時回傳空字串，不會改用其他印表機。
+
+        config.ini 有指定 printer_name 而且存在時優先使用。有多台 Zebra 時依序選：
+        連線中的、直接接在這台電腦的、Windows 預設的、名稱排序最前面的。
+        """
         printers = self.list_printers()
-        if self.printer_name:
-            if self.printer_name not in [name for name, _ in printers]:
-                logger.warning(f"找不到上次選擇的標籤機: {self.printer_name}")
-                self.printer_name = ""
+        names = [p['name'] for p in printers]
+        self.printer_name = ""
+        if self.fixed_printer_name in names:
+            self.printer_name = self.fixed_printer_name
         else:
-            matches = [name for name, driver in printers if self.looks_like_label_printer(name, driver)]
-            if len(matches) == 1:
-                self.printer_name = matches[0]
-        logger.info(f"電腦上的印表機: {printers}，使用的標籤機: {self.printer_name or '未選擇'}")
+            if self.fixed_printer_name:
+                logger.warning(f"找不到 config.ini 指定的標籤機「{self.fixed_printer_name}」，改為自動尋找")
+            zebras = [p for p in printers if self._is_zebra(p)]
+            if zebras:
+                default = self._default_printer()
+                zebras.sort(key=lambda p: (p['offline'], p['network'], p['name'] != default, p['name']))
+                self.printer_name = zebras[0]['name']
+        logger.info(f"電腦上的印表機: {printers}，使用的標籤機: {self.printer_name or '找不到'}")
         return self.printer_name
 
-    def set_printer(self, name):
-        """選擇標籤機並寫入 config.ini（只改這一行，保留其他設定和註解）"""
-        self.printer_name = name
-        logger.info(f"選擇標籤機: {name}，驅動程式: {self.get_printer_driver(name)}")
-        line = f"printer_name = {name}"
+    @staticmethod
+    def _default_printer():
         try:
-            with open('config.ini', 'r', encoding='utf-8', newline='') as f:
-                text = f.read()
-            newline = "\r\n" if "\r\n" in text else "\n"
-            text, count = re.subn(r"(?m)^printer_name[ \t]*=[^\r\n]*", lambda m: line, text)
-            if not count:  # 舊版的 config.ini 沒有這個設定
-                text, count = re.subn(r"(?m)^\[印表機設定\][^\r\n]*", lambda m: m.group() + newline + line, text)
-            if not count:
-                text += f"{newline}[印表機設定]{newline}{line}{newline}"
-            with open('config.ini', 'w', encoding='utf-8', newline='') as f:
-                f.write(text)
-        except OSError as e:
-            logger.error(f"儲存標籤機設定失敗: {e}")
+            import win32print
+            return win32print.GetDefaultPrinter()
+        except Exception:  # 沒有設定預設印表機
+            return ""
 
     def _send_zpl_to_printer(self, zpl_content):
-        """把 ZPL 原始資料送到選擇的標籤機，並等到工作離開 Windows 列印佇列"""
+        """把 ZPL 原始資料送到標籤機，並等到工作離開 Windows 列印佇列"""
         if platform.system() != "Windows":
             try:
                 subprocess.run(['lpr', '-o', 'raw'], input=zpl_content.encode('utf-8'), check=True)
@@ -664,7 +670,7 @@ class PrintManager:
 
         name = self.printer_name
         if not name:
-            raise PrintManagerError("尚未選擇標籤機")
+            raise PrintManagerError("找不到 Zebra 標籤機")
         try:
             import win32print
             handle = win32print.OpenPrinter(name)
