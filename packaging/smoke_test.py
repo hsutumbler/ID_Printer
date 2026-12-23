@@ -224,7 +224,7 @@ def fake_showerror(title, message, **kwargs):
     dialogs.append((message, threading.get_ident() == main_thread, str(app.read_button["state"])))
 
 
-ui.messagebox.showerror = fake_showerror
+ui.messagebox.showerror = ui.messagebox.showwarning = fake_showerror  # 真的對話框會讓測試停住
 root, app = ui.create_app(dll_path)
 nhi = NHICardDLL.__new__(NHICardDLL)
 nhi.dll_path, nhi.initialized, nhi.is_gnt_dll, nhi.com_object = "CsHis.dll", True, False, None
@@ -277,6 +277,10 @@ if target:
     def records():
         return app.record_manager.get_today_records()
 
+    dialogs.clear()
+    app.card_reader.pcsc = no_pcsc
+    read(0)  # 要有病人資料才能列印
+    assert not dialogs and app.current_patient_data, dialogs
     app.printer_var.set("FakeZebra")
     app._on_printer_selected()
     app.order_tree.insert("", "end", values=("DLO1234567", "04黃頭管(SST)", 2))

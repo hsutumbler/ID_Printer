@@ -617,7 +617,7 @@ class PrintManager:
     def looks_like_label_printer(name, driver):
         """名稱或驅動程式看起來像 Zebra 標籤機"""
         text = f"{name} {driver}".lower()
-        return any(word in text for word in ("zebra", "zdesigner", "zpl"))
+        return any(word in text for word in ("zebra", "zdesigner", "zpl", "zd42"))
 
     def detect_label_printer(self):
         """上次選擇的標籤機仍存在就沿用；沒選過時，只有一台像標籤機才自動選，否則留給使用者選"""
