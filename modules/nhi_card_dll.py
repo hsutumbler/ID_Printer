@@ -224,18 +224,15 @@ class NHICardDLL:
         found = sorted(serial.tools.list_ports.comports(), key=lambda p: p.device)
         ports = [p.device for p in found]
         logger.error(f"開啟 COM{port_num} 失敗，電腦上的 COM 埠: {[f'{p.device} {p.description}' for p in found]}")
-        if f"COM{port_num}" in ports:
-            raise NHICardDLLError(
-                f"無法連接 COM{port_num} 的讀卡機（代碼 {result}）。\n\n請確認：\n"
-                f"1. COM{port_num} 是健保卡讀卡機，不是其他設備\n"
-                "2. 讀卡機電源已開啟，沒有其他程式正在使用\n\n"
-                "這台電腦也沒有偵測到晶片讀卡機。\n"
-                f"電腦上的 COM 埠：{'、'.join(p.description for p in found)}")
+        # 走到這裡表示也沒有偵測到晶片讀卡機，先提示較常見的 USB 晶片讀卡機
         raise NHICardDLLError(
-            f"這台電腦沒有 COM{port_num}，找不到讀卡機。\n\n"
-            "也沒有偵測到晶片讀卡機。\n"
-            f"電腦上的 COM 埠：{'、'.join(ports) or '無'}\n"
-            "請確認讀卡機已接上，並修改 config.ini 的 com_port。")
+            "找不到讀卡機。\n\n"
+            "USB 晶片讀卡機（例如 EZ100PU）：\n"
+            "請確認已插上 USB。如果裝置管理員的「智慧卡讀卡機」沒有它，"
+            "或有驚嘆號，請資訊室安裝驅動程式。\n\n"
+            f"舊式 COM 埠讀卡機：\n無法連接 COM{port_num}（代碼 {result}），"
+            f"電腦上的 COM 埠：{'、'.join(ports) or '無'}。"
+            "埠號不同時請修改 config.ini 的 com_port。")
     
     def close_com(self):
         """關閉讀卡機的 COM 埠"""

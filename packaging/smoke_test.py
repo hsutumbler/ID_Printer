@@ -41,7 +41,7 @@ if loaded:
         raise SystemExit("沒有讀卡機卻讀取成功")
     except NHICardDLLError as e:
         print("read_card:", e)
-        assert "COM3" in str(e), e
+        assert "COM3" in str(e) and "找不到讀卡機" in str(e), e
 assert os.getcwd() == APP, "載入 DLL 後工作目錄沒有恢復"
 assert loaded == is_32bit, f"DLL 載入結果不符: loaded={loaded}, 32bit={is_32bit}"
 print("DLL loaded:", loaded)
