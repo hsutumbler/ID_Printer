@@ -343,14 +343,14 @@ class CardReader:
         if self.use_dll:
             try:
                 logger.info("使用 DLL 直接讀取健保卡（hisGetBasicData）")
-                card_data = self.nhi_dll.read_card()
+                card_data = self.nhi_dll.read_card(self.com_port)
                 logger.info(f"DLL 讀取成功，病人: {card_data.get('FULL_NAME', 'N/A')}")
                 return card_data
             except NHICardDLLError as e:
                 # DLL 讀取失敗，拋出更明確的錯誤訊息
                 error_msg = str(e)
                 logger.error(f"健保卡讀取失敗（hisGetBasicData）: {error_msg}")
-                raise CardReaderError(f"健保卡讀取失敗: {error_msg}")
+                raise CardReaderError(error_msg)
             except Exception as e:
                 # 其他未知錯誤
                 error_msg = str(e)

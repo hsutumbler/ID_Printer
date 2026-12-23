@@ -6,6 +6,7 @@ import os
 import struct
 import sys
 import tempfile
+import threading
 import time
 
 # CI 的輸出不是中文編碼，印中文會出錯
@@ -33,6 +34,14 @@ try:
 except NHICardDLLError as e:
     print("DLL:", e)
     loaded = False
+if loaded:
+    # 雲端電腦沒有讀卡機：開埠要失敗，並說明找不到 COM 埠
+    try:
+        dll.read_card(3)
+        raise SystemExit("沒有讀卡機卻讀取成功")
+    except NHICardDLLError as e:
+        print("read_card:", e)
+        assert "COM3" in str(e), e
 assert os.getcwd() == APP, "載入 DLL 後工作目錄沒有恢復"
 assert loaded == is_32bit, f"DLL 載入結果不符: loaded={loaded}, 32bit={is_32bit}"
 print("DLL loaded:", loaded)
@@ -68,4 +77,65 @@ if len(sys.argv) > 1:
         time.sleep(1)
     assert expected in open(target, "rb").read(), "印表機收到的內容與 ZPL 不同"
     print("ZPL received by printer port:", len(expected), "bytes")
+
+# 用假的 DLL 檢查讀卡流程：開埠 → 讀卡 → 關埠，失敗時也要關埠
+import ctypes
+from modules import ui
+
+
+class FakeDLL:
+    def __init__(self, code):
+        self.code, self.calls = code, []
+
+    def csOpenCom(self, port):
+        self.calls.append(("open", port))
+        return 0
+
+    def csCloseCom(self):
+        self.calls.append(("close",))
+        return 0
+
+    def hisGetBasicData(self, buffer, length):
+        self.calls.append(("read",))
+        data = "000012345678測試病人".encode("big5").ljust(32) + b"A1234567890670723M1040929"
+        ctypes.memmove(buffer, data.ljust(72), 72)
+        return self.code
+
+
+dialogs = []
+main_thread = threading.get_ident()
+
+
+def fake_showerror(title, message, **kwargs):
+    dialogs.append((message, threading.get_ident() == main_thread, str(app.read_button["state"])))
+
+
+ui.messagebox.showerror = fake_showerror
+root, app = ui.create_app(dll_path)
+nhi = NHICardDLL.__new__(NHICardDLL)
+nhi.dll_path, nhi.initialized, nhi.is_gnt_dll, nhi.com_object = "CsHis.dll", True, False, None
+app.card_reader.nhi_dll, app.card_reader.use_dll = nhi, True
+
+
+def read(code):
+    nhi.dll = FakeDLL(code)
+    app.start_read_card()
+    assert str(app.read_button["state"]) == "disabled"
+    deadline = time.time() + 15
+    while str(app.read_button["state"]) == "disabled" and time.time() < deadline:
+        root.update()
+        time.sleep(0.02)
+    assert str(app.read_button["state"]) == "normal", "讀卡後按鈕沒有恢復"
+    assert nhi.dll.calls == [("open", 2), ("read",), ("close",)], nhi.dll.calls
+
+
+read(0)
+assert app.patient_name_var.get() == "測試病人" and app.patient_id_var.get() == "A123456789"
+assert not dialogs, dialogs
+for code, text in ((4000, "沒有回應"), (4013, "沒有插入健保卡"), (4999, "4999")):
+    dialogs.clear()
+    read(code)
+    assert len(dialogs) == 1 and text in dialogs[0][0] and dialogs[0][1:] == (True, "normal"), dialogs
+print("read flow OK")
+root.destroy()
 print("OK")

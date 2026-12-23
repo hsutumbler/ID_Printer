@@ -4,6 +4,7 @@ from tkinter import ttk, messagebox, font
 import configparser
 import datetime
 import os
+import queue
 import sys
 from .logger import logger
 from .card_reader import CardReader, CardReaderError
@@ -611,10 +612,22 @@ class MedicalCardApp:
             logger.info("使用者點擊讀取健保卡按鈕")
 
             # 在單獨的執行緒中執行讀卡，避免 UI 阻塞
+            # 背景執行緒不能操作畫面，結果先放進佇列，再由主執行緒更新
+            results = queue.Queue()
             self.card_reader.read_patient_info(
-                callback=self._on_read_success,
-                error_callback=self._on_read_error
+                callback=lambda data: results.put((self._on_read_success, data)),
+                error_callback=lambda error: results.put((self._on_read_error, error))
             )
+            self._poll_read_result(results)
+
+    def _poll_read_result(self, results):
+        """在主執行緒等待讀卡結果"""
+        try:
+            handler, value = results.get_nowait()
+        except queue.Empty:
+            self.root.after(100, self._poll_read_result, results)
+            return
+        handler(value)
 
     def _on_read_success(self, raw_data):
         """讀卡成功回調"""
@@ -786,16 +799,13 @@ class MedicalCardApp:
         """讀卡失敗回調"""
         error_msg = str(error)
         
-        # 截短錯誤訊息以避免狀態列過長
-        short_error = error_msg
+        # 狀態列只顯示第一行，並截短以避免過長
+        short_error = error_msg.split("\n")[0]
         if len(short_error) > 50:
             short_error = short_error[:47] + "..."
             
         # 在狀態列顯示簡短錯誤訊息
         self.status_text.set(f"讀取失敗: {short_error}")
-        
-        # 簡單顯示錯誤訊息，只有確認按鈕
-        messagebox.showerror("無法讀取健保卡", "讀取健保卡失敗，請檢查健保卡是否正確插入。")
         
         logger.error(f"讀取健保卡失敗: {error_msg}")
         
@@ -804,6 +814,9 @@ class MedicalCardApp:
             self.read_button.config(state=tk.NORMAL)
         self.current_patient_data = None
         self._update_print_button_state()
+        
+        # 按鈕恢復後才顯示訊息，視窗沒被注意到時仍可重新讀卡
+        messagebox.showerror("無法讀取健保卡", error_msg, parent=self.root)
 
     def _on_note_change(self, *args):
         """當備註欄位變更時，限制字數"""

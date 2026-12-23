@@ -65,7 +65,7 @@ jobs:
           Set-Location $app
           & .\python\python.exe -E -s smoke_test.py $port
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Remove-Item smoke_test.py, logs -Recurse
+          Remove-Item smoke_test.py, logs, records -Recurse
 
       - name: 用批次檔啟動程式
         shell: pwsh

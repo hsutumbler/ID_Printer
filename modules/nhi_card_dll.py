@@ -10,7 +10,7 @@ import threading
 import ctypes
 from ctypes import wintypes, c_char_p, c_int, c_bool, byref, create_string_buffer, c_char
 import datetime
-import configparser
+import serial.tools.list_ports
 from .logger import logger
 
 # 嘗試匯入 COM 支援 (用於 GNT NhiCard.dll)
@@ -45,7 +45,6 @@ class NHICardDLL:
         self.dll_path = os.path.abspath(dll_path or self._get_default_dll_path())
         self.initialized = False
         self.is_gnt_dll = False
-        # 不再需要 COM 埠設定，DLL 會自動管理
         
         try:
             # 載入 DLL
@@ -55,60 +54,6 @@ class NHICardDLL:
         except Exception as e:
             logger.error(f"健保卡 DLL 載入失敗: {e}")
             raise NHICardDLLError(f"無法載入健保卡 DLL: {e}")
-    
-    def _get_com_port(self):
-        """從配置檔案讀取 COM 埠設定"""
-        # 優先從 CardPortSet.xml 讀取（參考程式的方法）
-        com_port = self._read_com_port_from_config()
-        if com_port:
-            return com_port
-        
-        # 備用：從 config.ini 讀取
-        try:
-            config = configparser.ConfigParser()
-            config.read('config.ini', encoding='utf-8')
-            com_port = config.getint('健保卡設定', 'com_port', fallback=1)
-            logger.info(f"從 config.ini 讀取 COM 埠設定: COM{com_port}")
-            return com_port
-        except Exception as e:
-            logger.warning(f"讀取 COM 埠設定失敗: {e}，使用預設值 COM1")
-            return 1
-    
-    def _read_com_port_from_config(self):
-        """從 CardPortSet.xml 讀取 COM 埠號（參考程式的方法）"""
-        try:
-            import xml.etree.ElementTree as ET
-            
-            # 參考程式讀取 CardPortSet.xml（從當前目錄）
-            # 嘗試多個可能的路徑
-            config_paths = [
-                os.path.join(os.getcwd(), "CardPortSet.xml"),  # 當前工作目錄
-                os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "CardPortSet.xml"),  # 專案根目錄
-                r"C:\NHI\INI\CardPortSet.xml",  # 健保署標準路徑
-            ]
-            
-            for config_path in config_paths:
-                if os.path.exists(config_path):
-                    tree = ET.parse(config_path)
-                    root = tree.getroot()
-                    
-                    # 尋找 <num> 標籤
-                    num_elem = root.find("num")
-                    if num_elem is not None and num_elem.text:
-                        port = int(num_elem.text.strip())
-                        logger.info(f"從 CardPortSet.xml 讀取 COM 埠: {port} (檔案: {config_path})")
-                        return port
-                    
-                    # 如果沒有 <num>，嘗試從 <port><num> 結構讀取
-                    port_elem = root.find("port/num")
-                    if port_elem is not None and port_elem.text:
-                        port = int(port_elem.text.strip())
-                        logger.info(f"從 CardPortSet.xml 讀取 COM 埠: {port} (檔案: {config_path})")
-                        return port
-        except Exception as e:
-            logger.debug(f"讀取 CardPortSet.xml 失敗: {e}")
-        
-        return None
     
     def _get_default_dll_path(self):
         """取得預設的 DLL 路徑 - 只從專案下的 DLL 資料夾載入"""
@@ -189,7 +134,8 @@ class NHICardDLL:
                 
                 # 載入 DLL（使用完整路徑）
                 try:
-                    self.dll = ctypes.CDLL(self.dll_path)
+                    # 健保署 DLL 的匯出函式是 stdcall，要用 WinDLL（非 Windows 沒有 WinDLL）
+                    self.dll = getattr(ctypes, 'WinDLL', ctypes.CDLL)(self.dll_path)
                     logger.info(f"使用標準健保署 DLL 函式簽名，載入: {self.dll_path}")
                 finally:
                     # 不論載入成功或失敗都要恢復工作目錄，否則 config.ini、records 會找錯位置
@@ -197,8 +143,13 @@ class NHICardDLL:
                 
                 # 設定標準健保署 DLL 函式簽名 (使用 cs 系列函式)
                 
-                # 注意：不再設定 csOpenCom 和 csCloseCom 的函式簽名
-                # 因為我們直接呼叫 hisGetBasicData，讓 DLL 自動管理 COM 埠
+                # 開啟與關閉讀卡機連結埠
+                if hasattr(self.dll, 'csOpenCom'):
+                    self.dll.csOpenCom.argtypes = [ctypes.c_short]
+                    self.dll.csOpenCom.restype = c_int
+                if hasattr(self.dll, 'csCloseCom'):
+                    self.dll.csCloseCom.argtypes = []
+                    self.dll.csCloseCom.restype = c_int
                 
                 # 讀取健保卡基本資料 - 參考程式使用的關鍵函式
                 if hasattr(self.dll, 'hisGetBasicData'):
@@ -257,17 +208,41 @@ class NHICardDLL:
                 logger.error(f"載入標準健保署 DLL 失敗: {e}")
                 raise NHICardDLLError(f"載入標準健保署 DLL 失敗: {e}")
     
-    def initialize(self):
-        """初始化讀卡機（DLL 會自動管理 COM 埠，不需要手動初始化）"""
-        if not self.initialized:
-            raise NHICardDLLError("DLL 尚未載入")
+    def open_com(self, port_num):
+        """開啟讀卡機的 COM 埠。DLL 不會自動開埠，沒有開埠就讀卡會立刻回傳 4000"""
+        # 隨附的 CsHis.dll 只支援 COM1～COM8，超過時會改開 COM1
+        if os.path.basename(self.dll_path).lower() == "cshis.dll" and not 1 <= port_num <= 8:
+            raise NHICardDLLError(
+                f"讀卡機設定為 COM{port_num}，但讀卡程式只支援 COM1 到 COM8。\n\n"
+                "請在裝置管理員把讀卡機改為 COM1 到 COM8，並修改 config.ini 的 com_port。")
         
-        # DLL 會自動管理 COM 埠，不需要手動初始化
-        logger.info("DLL 會自動管理 COM 埠，跳過手動初始化")
-        return True
+        result = self.dll.csOpenCom(port_num - 1)  # DLL 的 0 代表 COM1
+        logger.info(f"csOpenCom 開啟 COM{port_num}，Return: {result}")
+        if result == 0:
+            return
+        
+        ports = sorted(p.device for p in serial.tools.list_ports.comports())
+        logger.error(f"開啟 COM{port_num} 失敗，電腦上的 COM 埠: {ports}")
+        if f"COM{port_num}" in ports:
+            raise NHICardDLLError(
+                f"無法連接 COM{port_num} 的讀卡機（代碼 {result}）。\n\n請確認：\n"
+                f"1. 讀卡機電源已開啟，而且接在 COM{port_num}\n"
+                "2. 沒有其他程式正在使用讀卡機\n"
+                f"電腦上的 COM 埠：{'、'.join(ports)}")
+        raise NHICardDLLError(
+            f"這台電腦沒有 COM{port_num}，找不到讀卡機。\n\n"
+            f"電腦上的 COM 埠：{'、'.join(ports) or '無'}\n"
+            "請確認讀卡機已接上，並修改 config.ini 的 com_port。")
     
-    def read_card(self):
-        """讀取健保卡資料"""
+    def close_com(self):
+        """關閉讀卡機的 COM 埠"""
+        try:
+            logger.info(f"csCloseCom Return: {self.dll.csCloseCom()}")
+        except Exception as e:
+            logger.warning(f"關閉 COM 埠失敗: {e}")
+    
+    def read_card(self, com_port=3):
+        """讀取健保卡資料（com_port 為 COM 埠號，3 代表 COM3）"""
         if not self.initialized:
             raise NHICardDLLError("DLL 尚未載入")
         
@@ -275,7 +250,7 @@ class NHICardDLL:
             # 優先使用 hisGetBasicData 函式（參考程式的正確方法）
             if hasattr(self.dll, 'hisGetBasicData'):
                 logger.info("使用 hisGetBasicData 讀取健保卡（參考程式的方法）")
-                return self._read_card_with_hisgetbasicdata()
+                return self._read_card_with_hisgetbasicdata(com_port)
             # 備用方案：使用 csReadCard 函式
             elif hasattr(self.dll, 'csReadCard'):
                 logger.info("使用 csReadCard 讀取健保卡（備用方案）")
@@ -300,13 +275,14 @@ class NHICardDLL:
             # 釋放資源
             self.release()
     
-    def _read_card_with_hisgetbasicdata(self):
+    def _read_card_with_hisgetbasicdata(self, com_port):
         """使用 hisGetBasicData 函式讀取健保卡（完全參考程式的邏輯）"""
         import time
         import locale
         
         # 儲存原始編碼設定
         original_locale = None
+        com_opened = False
         
         # 使用執行緒鎖定（參考程式的 SyncLock PatientCardObj）
         with NHICardDLL._read_lock:
@@ -338,13 +314,15 @@ class NHICardDLL:
                 # 3. If _returnValue Then _returnValue = GetPatientData()
                 # 4. SysWait(15) - 等待 15 次，每次 40ms = 600ms
                 
-                # 模擬 Open() 返回 True（參考程式直接返回 True）
                 # 參考程式：SysWait(10) - 等待 10 次，每次 40ms = 400ms
                 time.sleep(0.4)
                 
                 # 檢查必要的函式是否存在
                 if not hasattr(self.dll, 'hisGetBasicData'):
                     raise NHICardDLLError("DLL 中找不到 hisGetBasicData 函式")
+                
+                self.open_com(com_port)
+                com_opened = True
                 
                 # 準備 72 bytes 的緩衝區（參考程式使用 72 bytes）
                 # 注意：VB.NET 的 Dim pBuffer(iBufferLen) As Byte 會建立 iBufferLen+1 個元素（0 到 iBufferLen）
@@ -379,18 +357,21 @@ class NHICardDLL:
                     logger.error(f"Process ID: {process_id}")
                     logger.error(f"API NO: hisGetBasicData")
                     logger.error(f"Return: {result}")
-                    logger.error(f"緩衝區內容（前 20 bytes）: {bytes(buffer[:20])}")
+                    logger.error(f"緩衝區內容（前 20 bytes）: {bytes(buffer)[:20]}")
                     logger.error(f"緩衝區長度: {len(buffer)}")
                     logger.error(f"buffer_len_ref 值: {buffer_len_ref.value}")
                     
                     # 根據錯誤碼提供更詳細的錯誤訊息
                     error_messages = {
-                        4000: "健保卡未插入或讀取失敗\n\n請確認：\n1. 健保卡已正確插入讀卡機\n2. 讀卡機已正確連接至電腦\n3. 讀卡機電源已開啟\n4. 讀卡機驅動程式已正確安裝",
-                        9200: "COM 埠開啟失敗\n\n請確認讀卡機連接正常",
-                        9205: "SAM 認證失敗\n\n請確認讀卡機驅動程式已正確安裝",
+                        4000: "讀卡機沒有回應（代碼 4000）。\n\n請確認讀卡機電源與連接線，重新插入健保卡後再讀一次。",
+                        4012: "讀卡機沒有安全模組卡（代碼 4012）。\n\n請聯絡讀卡機廠商或資訊室。",
+                        4013: "沒有插入健保卡（代碼 4013）。\n\n請把健保卡插到底後再讀一次。",
+                        4050: "讀卡機的安全模組尚未認證（代碼 4050）。\n\n請先執行讀卡機的安全模組認證。",
+                        9200: "COM 埠開啟失敗（代碼 9200）。\n\n請確認讀卡機連接正常。",
+                        9205: "安全模組認證失敗（代碼 9205）。\n\n請確認讀卡機驅動程式已正確安裝。",
                     }
                     
-                    error_msg = error_messages.get(result, f"hisGetBasicData 執行失敗，錯誤碼: {result}")
+                    error_msg = error_messages.get(result, f"讀取健保卡失敗，錯誤碼: {result}")
                     raise NHICardDLLError(error_msg)
                 
                 # 4. 解析資料（使用 Big5 編碼，參考程式的方法）
@@ -429,6 +410,8 @@ class NHICardDLL:
                 logger.error(f"hisGetBasicData 呼叫失敗: {e}")
                 raise NHICardDLLError(f"hisGetBasicData 呼叫失敗: {e}")
             finally:
+                if com_opened:
+                    self.close_com()
                 # 恢復原始編碼設定
                 try:
                     if original_locale:
@@ -825,10 +808,8 @@ class NHICardDLL:
             return "無法取得錯誤訊息"
     
     def release(self):
-        """釋放資源（DLL 會自動管理 COM 埠，不需要手動關閉）"""
+        """釋放資源（COM 埠在讀卡結束時已關閉）"""
         if self.initialized:
-            # DLL 會自動管理 COM 埠，不需要手動關閉
-            logger.debug("DLL 會自動管理 COM 埠，跳過手動關閉")
             # 如果需要，可以呼叫其他釋放函式
             try:
                 if hasattr(self.dll, 'NHI_Release'):
