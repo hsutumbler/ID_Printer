@@ -22,6 +22,12 @@ COLORS = {
 # 採檢管下拉選單中「不指定採檢管」的選項
 NO_TUBE = "不指定"
 
+# 備註下拉選單中「沒有備註」的選項
+NO_NOTE = "（無）"
+
+# 管子備註的字數上限（標籤一列放得下的字數）
+MAX_NOTE_LENGTH = 10
+
 # 管色名稱對應的圓點顏色（config.ini 採檢管清單中「名稱 | 管色」的管色）
 TUBE_COLOR_NAMES = {
     '黃': '#facc15',
@@ -52,6 +58,28 @@ def resolve_tube_color(name):
         except ValueError:
             return None
     return None
+
+
+class NoteCombobox(ttk.Combobox):
+    """管子備註欄位：可從下拉選單選常用備註，也可自行輸入（限 10 字）"""
+    def __init__(self, parent, note_options, **kwargs):
+        self.variable = tk.StringVar(parent)
+        super().__init__(parent, textvariable=self.variable, values=[NO_NOTE] + list(note_options), **kwargs)
+        self.variable.trace_add('write', self._limit_length)
+        self.bind('<<ComboboxSelected>>', self._on_selected)
+
+    def _limit_length(self, *args):
+        text = self.variable.get()
+        if len(text) > MAX_NOTE_LENGTH:
+            self.variable.set(text[:MAX_NOTE_LENGTH])
+
+    def _on_selected(self, event):
+        if self.variable.get() == NO_NOTE:
+            self.variable.set("")
+        self.selection_clear()
+
+    def value(self):
+        return self.variable.get().strip()
 
 
 class Card(tk.Frame):
@@ -143,34 +171,51 @@ class StatusPill(tk.Label):
 
 
 class OrderList(tk.Frame):
-    """單號清單：每列顯示單號、採檢管彩色標籤、張數與刪除鈕
+    """單號清單：每列顯示單號、管色、採檢管、備註、張數與刪除鈕
 
-    提供與 ttk.Treeview 類似的介面（insert / delete / get_children / item / selection / see），
-    雙擊採檢管或張數可直接修改，修改或刪除後呼叫 on_change。
+    提供與 ttk.Treeview 類似的介面（insert / delete / get_children / item / selection / see）。
+    點一下任一列，該列的單號、採檢管、備註、張數會直接變成可修改的欄位；
+    按 Enter、選好下拉選單或點到別處即儲存，按 Esc 取消。
     """
-    COLUMN_WIDTHS = (0.36, 0.10, 0.32, 0.14, 0.08)  # 單號、管色、採檢管、張數、刪除 的寬度比例
+    COLUMNS = ("單號", "管色", "採檢管", "備註", "張數", "")
+    COLUMN_WIDTHS = (0.21, 0.065, 0.22, 0.295, 0.155, 0.055)  # 各欄的寬度比例
+    # 可修改的欄位 -> 所在欄；values 的順序也相同
+    FIELDS = {'order': 0, 'tube': 2, 'note': 3, 'copies': 4}
 
-    def __init__(self, parent, tube_types, max_copies, font_family, on_change=None, on_error=None,
-                 tube_colors=None):
+    def __init__(self, parent, tube_types, note_options, max_copies, font_family, on_change=None,
+                 on_error=None, on_edit_done=None, validate_order=None, tube_colors=None):
+        """
+        on_change(edited=None): 清單內容改變；修改時 edited 為 (item_id, values)，刪除或修改中為 None
+        on_error(title, message): 修改的內容不正確
+        on_edit_done(): 按 Enter 或選好下拉選單而結束修改（讓游標回到掃描欄位）
+        validate_order(order_no, item_id): 檢查單號，正確時回傳 None，錯誤時回傳 (title, message)
+        """
         super().__init__(parent, bg=COLORS['card_bg'])
         self.tube_types = list(tube_types)
+        self.note_options = list(note_options)
         self.tube_colors = dict(tube_colors or {})  # 採檢管名稱 -> 圓點顏色
         self.max_copies = max_copies
         self.font_family = font_family
         self.on_change = on_change
         self.on_error = on_error
-        self.rows = {}        # item_id -> {'values': [...], 'frame': ..., 'cells': {...}}
+        self.on_edit_done = on_edit_done
+        self.validate_order = validate_order
+        self.rows = {}        # item_id -> {'values': [單號, 採檢管, 備註, 張數], 'frame': ..., 'cells': {...}}
         self.order = []       # item_id 依顯示順序
         self.selected = set()
-        self.editor = None
+        self.editing = None   # 正在修改的 item_id
+        self.editors = {}     # 欄位名稱 -> 編輯元件
+        self._showing_error = False
         self._next_id = 0
 
         # 表頭
         head = tk.Frame(self, bg=COLORS['table_head_bg'], height=36)
         head.pack(fill='x')
         head.pack_propagate(False)
-        for index, text in enumerate(("單號", "管色", "採檢管", "張數", "")):
-            tk.Label(head, text=text, bg=COLORS['table_head_bg'], fg=COLORS['muted'], anchor='w',
+        # 右側留出捲軸的寬度，讓表頭與下方各欄對齊
+        head_columns = tk.Frame(head, bg=COLORS['table_head_bg'])
+        for index, text in enumerate(self.COLUMNS):
+            tk.Label(head_columns, text=text, bg=COLORS['table_head_bg'], fg=COLORS['muted'], anchor='w',
                      font=(font_family, 10, 'bold')).place(relx=self._relx(index), rely=0.5, anchor='w', x=14)
         tk.Frame(self, bg=COLORS['divider'], height=1).pack(fill='x')
 
@@ -182,11 +227,13 @@ class OrderList(tk.Frame):
         self.canvas.configure(yscrollcommand=self.scrollbar.set)
         self.scrollbar.pack(side='right', fill='y')
         self.canvas.pack(side='left', fill='both', expand=True)
+        head_columns.pack(fill='both', expand=True, padx=(0, self.scrollbar.winfo_reqwidth()))
         self.inner = tk.Frame(self.canvas, bg=COLORS['card_bg'])
         self.inner_id = self.canvas.create_window(0, 0, window=self.inner, anchor='nw')
         self.inner.bind('<Configure>', lambda e: self.canvas.configure(scrollregion=self.canvas.bbox('all')))
         self.canvas.bind('<Configure>', lambda e: self.canvas.itemconfigure(self.inner_id, width=e.width))
         self.canvas.bind('<MouseWheel>', self._on_mousewheel)
+        self.canvas.bind('<Button-1>', lambda e: self.commit_edit())  # 點清單空白處即儲存
 
     def _relx(self, column_index):
         return sum(self.COLUMN_WIDTHS[:column_index])
@@ -236,7 +283,8 @@ class OrderList(tk.Frame):
         return item_id
 
     def delete(self, *item_ids):
-        self.close_editor()
+        if self.editing in item_ids:
+            self.close_editor()
         for item_id in item_ids:
             row = self.rows.pop(item_id, None)
             if row:
@@ -249,28 +297,24 @@ class OrderList(tk.Frame):
         row = self.rows[item_id]
         frame = row['frame']
         f = self.font_family
-        order_label = tk.Label(frame, font=(f, 11), anchor='w', fg=COLORS['text'])
         dot = tk.Canvas(frame, width=18, height=18, highlightthickness=0)
         dot.create_oval(2, 2, 16, 16, width=1, outline='#4b5563', tags='dot')
-        chip = tk.Label(frame, font=(f, 11), anchor='w', fg=COLORS['text'])
-        copies_label = tk.Label(frame, font=(f, 11), anchor='w', fg=COLORS['text'])
-        remove = tk.Label(frame, text="✕", font=(f, 11), fg=COLORS['faint'], cursor='hand2')
-        order_label.place(relx=self._relx(0), rely=0.5, anchor='w', x=14)
         dot.place(relx=self._relx(1), rely=0.5, anchor='w', x=16)
-        chip.place(relx=self._relx(2), rely=0.5, anchor='w', x=14)
-        copies_label.place(relx=self._relx(3), rely=0.5, anchor='w', x=14)
-        remove.place(relx=self._relx(4), rely=0.5, anchor='w', x=14)
+        cells = {'dot': dot}
+        for field, column in self.FIELDS.items():
+            weight = 'bold' if field == 'note' else 'normal'
+            label = tk.Label(frame, font=(f, 11, weight), anchor='w', fg=COLORS['text'])
+            label.place(relx=self._relx(column), rely=0.5, anchor='w', x=14)
+            cells[field] = label
+        remove = tk.Label(frame, text="✕", font=(f, 11), fg=COLORS['faint'], cursor='hand2')
+        remove.place(relx=self._relx(5), rely=0.5, anchor='w', x=14)
+        cells['remove'] = remove
         tk.Frame(frame, bg=COLORS['row_border'], height=1).place(relx=0, rely=1.0, relwidth=1.0, anchor='sw')
-        row['cells'] = {'order': order_label, 'dot': dot, 'chip': chip, 'copies': copies_label, 'remove': remove}
+        row['cells'] = cells
 
-        for widget in (frame, order_label, dot, chip, copies_label):
+        for widget in (frame, dot, *(cells[field] for field in self.FIELDS)):
             widget.bind('<Button-1>', lambda e, i=item_id: self._on_click(i, e))
             widget.bind('<MouseWheel>', self._on_mousewheel)
-        frame.bind('<Double-1>', lambda e, i=item_id: self.start_edit(i, 'tube'))
-        order_label.bind('<Double-1>', lambda e, i=item_id: self.start_edit(i, 'tube'))
-        chip.bind('<Double-1>', lambda e, i=item_id: self.start_edit(i, 'tube'))
-        dot.bind('<Double-1>', lambda e, i=item_id: self.start_edit(i, 'tube'))
-        copies_label.bind('<Double-1>', lambda e, i=item_id: self.start_edit(i, 'copies'))
         remove.bind('<Button-1>', lambda e, i=item_id: self._remove_clicked(i))
         remove.bind('<Enter>', lambda e: e.widget.configure(fg='#b42318'))
         remove.bind('<Leave>', lambda e: e.widget.configure(fg=COLORS['faint']))
@@ -278,99 +322,182 @@ class OrderList(tk.Frame):
 
     def _render_row(self, item_id):
         row = self.rows[item_id]
-        order_no, tube, copies = row['values']
+        order_no, tube, note, copies = row['values']
+        cells = row['cells']
         bg = COLORS['row_selected'] if item_id in self.selected else COLORS['card_bg']
         row['frame'].configure(bg=bg)
-        row['cells']['order'].configure(text=order_no or "（無單號）", bg=bg,
-                                        fg=COLORS['text'] if order_no else COLORS['faint'])
-        row['cells']['dot'].configure(bg=bg)
-        row['cells']['dot'].itemconfigure('dot', fill=self._dot_color(tube),
-                                          state='hidden' if tube == NO_TUBE else 'normal')
-        row['cells']['chip'].configure(text=tube, bg=bg)
-        row['cells']['copies'].configure(text=str(copies), bg=bg)
-        row['cells']['remove'].configure(bg=bg)
+        cells['order'].configure(text=order_no or "（無單號）", fg=COLORS['text'] if order_no else COLORS['faint'])
+        cells['tube'].configure(text=tube)
+        cells['note'].configure(text=note)
+        cells['copies'].configure(text=str(copies))
+        for widget in cells.values():
+            widget.configure(bg=bg)
+        self._show_dot(item_id, tube)
+
+    def _show_dot(self, item_id, tube):
+        self.rows[item_id]['cells']['dot'].itemconfigure(
+            'dot', fill=self._dot_color(tube), state='hidden' if tube == NO_TUBE else 'normal')
+
+    def _field_at(self, item_id, event):
+        """點擊位置所在的欄位；點在管色上視為採檢管，點在最右邊視為張數"""
+        frame = self.rows[item_id]['frame']
+        x = (event.x_root - frame.winfo_rootx()) / max(1, frame.winfo_width())
+        if x < self._relx(1):
+            return 'order'
+        if x < self._relx(3):
+            return 'tube'
+        return 'note' if x < self._relx(4) else 'copies'
 
     def _on_click(self, item_id, event):
-        self.close_editor()
+        field = self._field_at(item_id, event)
+        if not self.commit_edit():
+            return
         if event.state & 0x0004:  # Ctrl 多選
-            self.selected.symmetric_difference_update({item_id})
+            self.selection_set(*(self.selected ^ {item_id}))
+            self.focus_set()
         else:
-            self.selected = {item_id}
-        for i in self.order:
-            self._render_row(i)
-        self.focus_set()
+            self.start_edit(item_id, field)
 
     def _remove_clicked(self, item_id):
+        # 刪除別列時，先儲存正在修改的那一列
+        if self.editing != item_id and not self.commit_edit():
+            return
         self.delete(item_id)
         if self.on_change:
             self.on_change()
 
     # ---- 原地修改 ----
-    def close_editor(self):
-        if self.editor is not None:
-            self.editor.destroy()
-            self.editor = None
+    def total_copies(self):
+        """清單的總張數（修改中的張數正確時，以修改中的為準）"""
+        total = 0
+        for item_id in self.order:
+            copies = self.rows[item_id]['values'][3]
+            if item_id == self.editing:
+                copies = self._edited_copies() or copies
+            total += int(copies)
+        return total
 
-    def start_edit(self, item_id, field):
-        """雙擊採檢管顯示下拉選單，雙擊張數顯示數字欄位"""
+    def _edited_copies(self):
+        """修改中的張數，不正確時回傳 None"""
+        try:
+            copies = int(self.editors['copies'].get().strip())
+        except ValueError:
+            return None
+        return copies if 1 <= copies <= self.max_copies else None
+
+    def close_editor(self):
+        """結束修改，不儲存"""
+        item_id, self.editing = self.editing, None
+        editors, self.editors = self.editors, {}
+        for editor in editors.values():
+            editor.destroy()
+        if item_id in self.rows:
+            self._render_row(item_id)
+
+    def cancel_edit(self):
+        """按 Esc：放棄修改，恢復原本的內容"""
         self.close_editor()
+        if self.on_change:
+            self.on_change()
+        if self.on_edit_done:
+            self.on_edit_done()
+
+    def start_edit(self, item_id, field='order'):
+        """將整列變成可修改的欄位，游標放在 field 欄"""
+        if not self.commit_edit():
+            return
         row = self.rows.get(item_id)
         if not row:
             return
-        values = row['values']
+        self.selection_set(item_id)
         frame = row['frame']
+        order_no, tube, note, copies = row['values']
+        entry_font = (self.font_family, 11)
+
+        order_entry = ttk.Entry(frame, font=entry_font, width=1)
+        order_entry.insert(0, order_no)
+        tube_combo = ttk.Combobox(frame, values=self.tube_types, state='readonly', font=entry_font, width=1)
+        tube_combo.set(tube)
+        note_combo = NoteCombobox(frame, self.note_options, font=entry_font, width=1)
+        note_combo.variable.set(note)
+        copies_var = tk.StringVar(frame, value=str(copies))
+        copies_spin = ttk.Spinbox(frame, from_=1, to=self.max_copies, textvariable=copies_var,
+                                  font=entry_font, width=1)
+        copies_spin.variable = copies_var  # 保留參考，避免變數被回收
+
+        self.editing = item_id
+        self.editors = {'order': order_entry, 'tube': tube_combo, 'note': note_combo, 'copies': copies_spin}
+        for name, editor in self.editors.items():
+            column = self.FIELDS[name]
+            editor.place(relx=self._relx(column), rely=0.5, anchor='w', x=5,
+                         relwidth=self.COLUMN_WIDTHS[column], width=-10)
+            editor.bind('<Return>', lambda e: self._finish_edit())
+            editor.bind('<KP_Enter>', lambda e: self._finish_edit())
+            editor.bind('<Escape>', lambda e: self.cancel_edit())
+            editor.bind('<FocusOut>', lambda e, i=item_id: self.after(100, self._commit_if_left, i))
+        # 選好下拉選單就儲存，游標回到掃描欄位，避免下一張條碼掃進清單的欄位
+        for combo in (tube_combo, note_combo):
+            combo.bind('<<ComboboxSelected>>', lambda e: self.after_idle(self._finish_edit), add='+')
+        copies_var.trace_add('write', lambda *args: self.on_change and self.on_change())
+
+        self._focus_editor(field)
         if field == 'tube':
-            editor = ttk.Combobox(frame, values=self.tube_types, state='readonly', width=14)
-            editor.set(values[1])
-            editor.place(relx=self._relx(2), rely=0.5, anchor='w', x=8)
-        else:
-            editor = ttk.Spinbox(frame, from_=1, to=self.max_copies, width=4)
-            editor.set(values[2])
-            editor.place(relx=self._relx(3), rely=0.5, anchor='w', x=8)
-        self.editor = editor
+            self.after(10, self._post_tube_dropdown, tube_combo)
+
+    def _focus_editor(self, field):
+        editor = self.editors[field]
         editor.focus_set()
-
-        def commit(event=None):
-            if self.editor is not editor:
-                return
-            new_value = editor.get()
-            if field == 'tube':
-                values[1] = new_value
-            else:
-                try:
-                    copies = int(str(new_value).strip())
-                except ValueError:
-                    copies = 0
-                if not 1 <= copies <= self.max_copies:
-                    self.close_editor()
-                    if self.on_error:
-                        self.on_error(f"張數必須為 1-{self.max_copies} 之間的整數")
-                    return
-                values[2] = copies
-            self.close_editor()
-            self._render_row(item_id)
-            if self.on_change:
-                self.on_change(edited=(item_id, values))
-
-        def on_focus_out(event):
-            # 下拉選單展開時焦點會移到選單上，這時不要關閉
-            def check():
-                focus = str(self.tk.call('focus'))
-                if self.editor is editor and not focus.startswith(str(editor)):
-                    commit()
-            self.after(100, check)
-
-        editor.bind('<Return>', commit)
-        editor.bind('<Escape>', lambda event: self.close_editor())
-        editor.bind('<FocusOut>', on_focus_out)
-        if field == 'tube':
-            editor.bind('<<ComboboxSelected>>', commit)
-
-            def post_dropdown():
-                try:
-                    editor.tk.call('ttk::combobox::Post', editor)  # 直接展開選單
-                except tk.TclError:
-                    pass
-            editor.after(10, post_dropdown)
-        else:
+        if field != 'tube':
             editor.selection_range(0, tk.END)
+            editor.icursor(tk.END)
+
+    def _post_tube_dropdown(self, combo):
+        if self.editors.get('tube') is combo:
+            try:
+                self.tk.call('ttk::combobox::Post', combo)  # 直接展開選單
+            except tk.TclError:
+                pass
+
+    def _finish_edit(self):
+        if self.editing is not None and self.commit_edit() and self.on_edit_done:
+            self.on_edit_done()
+
+    def _commit_if_left(self, item_id):
+        """游標離開正在修改的那一列時儲存（在同一列的欄位間移動、展開選單或切換視窗時不算離開）"""
+        if self.editing != item_id or self._showing_error:
+            return
+        focus = str(self.tk.call('focus'))
+        if focus and not any(focus.startswith(str(editor)) for editor in self.editors.values()):
+            self.commit_edit()
+
+    def commit_edit(self):
+        """儲存正在修改的列。沒有在修改或儲存成功回傳 True；內容不正確時顯示訊息、留在原欄位並回傳 False"""
+        if self.editing is None:
+            return True
+        if self._showing_error:
+            return False
+        item_id = self.editing
+        order_no = self.editors['order'].get().strip().upper()
+        copies = self._edited_copies()
+
+        field, error = 'order', self.validate_order(order_no, item_id) if self.validate_order else None
+        if not error and copies is None:
+            field, error = 'copies', ("張數錯誤", f"張數必須為 1-{self.max_copies} 之間的整數")
+        if error:
+            self._showing_error = True
+            try:
+                if self.on_error:
+                    self.on_error(*error)
+            finally:
+                self._showing_error = False
+            if self.editing == item_id:
+                self._focus_editor(field)
+            return False
+
+        values = [order_no, self.editors['tube'].get(), self.editors['note'].value(), copies]
+        changed = values != self.rows[item_id]['values']
+        self.rows[item_id]['values'] = values
+        self.close_editor()
+        if changed and self.on_change:
+            self.on_change(edited=(item_id, values))
+        return True
