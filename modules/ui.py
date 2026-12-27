@@ -13,7 +13,8 @@ from .print_manager import PrintManager, PrintManagerError
 from .record_manager import RecordManager, RecordManagerError
 from .version import APP_TITLE, VERSION_LABEL
 from . import theme
-from .widgets import COLORS, Card, StepHeader, Segmented, StatusPill, OrderList, resolve_tube_color, NO_TUBE
+from .widgets import (COLORS, Card, StepHeader, Segmented, StatusPill, OrderList, NoteCombobox, resolve_tube_color,
+                      NO_TUBE, MAX_NOTE_LENGTH)
 
 # Windows 7 的字型沒有印表機圖示，會顯示成方框，所以只在較新的系統顯示
 if sys.platform == 'win32' and sys.getwindowsversion() < (6, 2):
@@ -29,7 +30,7 @@ class MedicalCardApp:
         self.root.title(APP_TITLE)
         self.root.geometry("1180x720")  # 寬螢幕雙欄版面
         self.root.resizable(True, True)  # 允許調整視窗大小
-        self.root.minsize(1040, 660)  # 最小視窗大小需容納所有欄位
+        self.root.minsize(1180, 660)  # 最小視窗大小需容納所有欄位
         
         # 介面樣式：定案1（Sun Valley 淺色主題），需在設定字體前套用
         theme.apply_base_theme(self.root)
@@ -192,7 +193,7 @@ class MedicalCardApp:
     def create_main_page(self, page):
         """主畫面：左欄病人資料，右欄掃描檢驗單與列印"""
         f = self.default_font
-        page.columnconfigure(0, weight=0, minsize=380)
+        page.columnconfigure(0, weight=0, minsize=320)
         page.columnconfigure(1, weight=1)
         page.rowconfigure(0, weight=1)
         
@@ -206,7 +207,6 @@ class MedicalCardApp:
         self.patient_name_var = tk.StringVar()
         self.patient_sex_var = tk.StringVar()
         self.patient_dob_var = tk.StringVar()
-        self.patient_note_var = tk.StringVar()
         
         # 姓名（放大顯示，方便核對）
         self.name_entry = ttk.Entry(patient_card, textvariable=self.patient_name_var,
@@ -221,10 +221,9 @@ class MedicalCardApp:
         fields.columnconfigure(0, weight=1, uniform='patient_field')
         fields.columnconfigure(1, weight=1, uniform='patient_field')
         
-        def field(label_text, variable, row, column, state, columnspan=1):
+        def field(label_text, variable, row, column, state):
             cell = tk.Frame(fields, bg=COLORS['card_bg'])
-            cell.grid(row=row, column=column, columnspan=columnspan, sticky='ew',
-                      padx=(0, 6) if column == 0 and columnspan == 1 else (6, 0) if column == 1 else 0, pady=(0, 10))
+            cell.grid(row=row, column=column, sticky='ew', padx=(0, 6) if column == 0 else (6, 0), pady=(0, 10))
             tk.Label(cell, text=label_text, bg=COLORS['card_bg'], fg=COLORS['muted'], font=(f, 10),
                      anchor='w').pack(fill='x', pady=(0, 3))
             entry = ttk.Entry(cell, textvariable=variable, font=(f, 13), state=state, width=8)
@@ -235,10 +234,6 @@ class MedicalCardApp:
         self.id_entry = field("身分證", self.patient_id_var, 0, 1, 'readonly')
         self.sex_entry = field("性別", self.patient_sex_var, 1, 0, 'readonly')
         self.dob_entry = field("生日", self.patient_dob_var, 1, 1, 'readonly')
-        self.note_entry = field("備註（限 10 字）", self.patient_note_var, 2, 0, 'normal', columnspan=2)
-        
-        # 綁定備註欄位的字數限制
-        self.patient_note_var.trace_add('write', self._on_note_change)
         
         # 讀卡 / 清除按鈕放在左欄底部
         left_buttons = tk.Frame(patient_card, bg=COLORS['card_bg'])
@@ -303,22 +298,31 @@ class MedicalCardApp:
         self.tube_types = tubes
         self.tube_colors = colors
         
+        # 每行一種常用備註；沒有這個設定時（舊的 config.ini）使用預設清單
+        raw_notes = config.get('採檢管設定', 'note_options', fallback='冰浴\n37度', raw=True)
+        self.note_options = []
+        for line in raw_notes.replace(',', '\n').splitlines():
+            note = line.strip()[:MAX_NOTE_LENGTH]
+            if note and note not in self.note_options:
+                self.note_options.append(note)
+        
         self.default_copies = config.getint('標籤設定', 'default_print_count', fallback=1)
         self.max_copies = config.getint('標籤設定', 'max_print_count', fallback=10)
         logger.info(f"採檢管清單: {', '.join(self.tube_types)}")
 
     def create_order_section(self, card):
-        """建立右欄：掃描單號、選擇採檢管與張數、單號清單、列印"""
+        """建立右欄：掃描單號、選擇採檢管、備註與張數、單號清單、列印"""
         self._load_order_settings()
         f = self.default_font
         
         StepHeader(card, 2, "掃描檢驗單", f).pack(fill='x', pady=(0, 12))
         
-        # 輸入列：單號、採檢管、張數、加入（標籤在上方）
+        # 輸入列：單號、採檢管、備註、張數、加入（標籤在上方）
         input_frame = tk.Frame(card, bg=COLORS['card_bg'])
         input_frame.pack(fill='x')
-        input_frame.columnconfigure(0, weight=3, uniform='order_input')
-        input_frame.columnconfigure(1, weight=2, uniform='order_input')
+        input_frame.columnconfigure(0, weight=32, uniform='order_input')
+        input_frame.columnconfigure(1, weight=31, uniform='order_input')
+        input_frame.columnconfigure(2, weight=40, uniform='order_input')
         
         def caption(text, column):
             tk.Label(input_frame, text=text, bg=COLORS['card_bg'], fg=COLORS['muted'], font=(f, 10),
@@ -335,19 +339,26 @@ class MedicalCardApp:
         # 第一個選項「不指定」：只印病人基本資料，不印採檢管
         self.tube_var = tk.StringVar(value=NO_TUBE)
         self.tube_combo = ttk.Combobox(input_frame, textvariable=self.tube_var, values=[NO_TUBE] + self.tube_types,
-                                       state='readonly', font=(f, 12), width=8)
+                                       state='readonly', font=(f, 11), width=8)
         self.tube_combo.grid(row=1, column=1, sticky='ew', padx=(0, 12))
         
-        caption("張數", 2)
+        caption(f"備註（可選可打字，限 {MAX_NOTE_LENGTH} 字）", 2)
+        self.note_combo = NoteCombobox(input_frame, self.note_options, font=(f, 11), width=8)
+        self.note_combo.grid(row=1, column=2, sticky='ew', padx=(0, 12))
+        self.note_combo.bind('<Return>', self._on_note_enter)
+        # 選好備註後游標回到單號欄，避免條碼掃進備註欄
+        self.note_combo.bind('<<ComboboxSelected>>', lambda event: self.order_no_entry.focus_set(), add='+')
+        
+        caption("張數", 3)
         self.copies_var = tk.IntVar(value=self.default_copies)
         self.copies_spinbox = ttk.Spinbox(input_frame, from_=1, to=self.max_copies, width=3,
-                                          textvariable=self.copies_var, font=(f, 12))
-        self.copies_spinbox.grid(row=1, column=2, sticky='ew', padx=(0, 12))
+                                          textvariable=self.copies_var, font=(f, 11))
+        self.copies_spinbox.grid(row=1, column=3, sticky='ew', padx=(0, 12))
         self.copies_spinbox.bind('<Return>', lambda event: self.add_order())
         # 清單是空的時，「共列印 X 張」跟著張數欄位顯示
         self.copies_var.trace_add('write', lambda *args: self._on_orders_changed())
         
-        ttk.Button(input_frame, text="＋ 加入", command=self.add_order, width=8).grid(row=1, column=3, sticky='ns')
+        ttk.Button(input_frame, text="＋ 加入", command=self.add_order, width=8).grid(row=1, column=4, sticky='ns')
         
         # ===== 3 列印（放在卡片底部）=====
         print_bar = tk.Frame(card, bg=COLORS['card_bg'])
@@ -376,14 +387,16 @@ class MedicalCardApp:
                  font=(f, 14, 'bold'), anchor='e').pack(fill='x')
         
         # 提示文字
-        self.order_summary_var = tk.StringVar(value="雙擊採檢管或張數即可修改，按 ✕ 刪除")
+        self.order_summary_var = tk.StringVar(value="點一下清單中的任一列，即可直接修改該列，按 ✕ 刪除")
         tk.Label(card, textvariable=self.order_summary_var, bg=COLORS['card_bg'], fg=COLORS['faint'],
                  font=(f, 10), anchor='w').pack(side='bottom', fill='x', pady=(8, 12))
         
         # 單號清單
-        self.order_tree = OrderList(card, [NO_TUBE] + self.tube_types, self.max_copies, f,
+        self.order_tree = OrderList(card, [NO_TUBE] + self.tube_types, self.note_options, self.max_copies, f,
                                     on_change=self._on_order_list_edited,
-                                    on_error=lambda msg: messagebox.showwarning("張數錯誤", msg),
+                                    on_error=lambda title, msg: messagebox.showwarning(title, msg),
+                                    on_edit_done=lambda: self.order_no_entry.focus_set(),
+                                    validate_order=self._check_order_no,
                                     tube_colors=self.tube_colors)
         self.order_tree.pack(fill='both', expand=True, pady=(16, 0))
         self.order_tree.bind('<Delete>', lambda event: self.delete_selected_orders())
@@ -411,22 +424,22 @@ class MedicalCardApp:
         """清單中的單號被修改或刪除"""
         if edited:
             item_id, values = edited
-            logger.info(f"修改單號 {values[0]}: 採檢管 {values[1]}, 張數 {values[2]}")
+            logger.info(f"修改單號 {values[0]}: 採檢管 {values[1]}, 張數 {values[3]}")
         self._on_orders_changed()
 
     def _get_orders(self):
         """取得清單中的所有單號資料"""
         orders = []
         for item_id in self.order_tree.get_children():
-            order_no, tube, copies = self.order_tree.item(item_id, 'values')
-            orders.append({"item_id": item_id, "order_no": str(order_no), "tube": tube, "copies": int(copies)})
+            order_no, tube, note, copies = self.order_tree.item(item_id, 'values')
+            orders.append({"item_id": item_id, "order_no": str(order_no), "tube": tube, "note": note,
+                           "copies": int(copies)})
         return orders
 
     def _on_orders_changed(self):
         """清單變更後更新提示文字與列印按鈕狀態"""
-        orders = self._get_orders()
-        if orders:
-            total_labels = sum(o["copies"] for o in orders)
+        if self.order_tree.get_children():
+            total_labels = self.order_tree.total_copies()
         else:
             # 清單是空的：按「列印標籤」會直接依輸入列（張數欄位）列印
             try:
@@ -455,24 +468,34 @@ class MedicalCardApp:
             return copies
         return None
 
+    def _check_order_no(self, order_no, item_id=None):
+        """檢查單號（可空白），正確時回傳 None，錯誤時回傳 (標題, 訊息)；item_id 為正在修改的列"""
+        if not order_no:
+            return None
+        # 單號只能包含英文字母與數字（條碼格式）
+        if not order_no.isascii() or not order_no.isalnum():
+            return "單號錯誤", f"單號格式不正確：{order_no}\n請重新掃描檢驗單條碼"
+        if any(o["order_no"] == order_no and o["item_id"] != item_id for o in self._get_orders()):
+            return "單號重複", f"單號 {order_no} 已在清單中"
+        return None
+
+    def _on_note_enter(self, event=None):
+        """在備註欄按 Enter：已有單號就加入清單，否則回到單號欄等待掃描"""
+        if self.order_no_var.get().strip():
+            self.add_order()
+        else:
+            self.order_no_entry.focus_set()
+
     def _read_input_row(self):
-        """檢查輸入列（單號可空白），正確時回傳 (單號, 採檢管, 張數)，錯誤時回傳 None"""
+        """檢查輸入列（單號可空白），正確時回傳 (單號, 採檢管, 備註, 張數)，錯誤時回傳 None"""
         order_no = self.order_no_var.get().strip().upper()
         
-        if order_no:
-            # 單號只能包含英文字母與數字（條碼格式）
-            if not order_no.isascii() or not order_no.isalnum():
-                messagebox.showwarning("單號錯誤", f"單號格式不正確：{order_no}\n請重新掃描檢驗單條碼")
-                self.order_no_entry.select_range(0, tk.END)
-                self.order_no_entry.focus_set()
-                return None
-            
-            # 重複單號警告
-            if any(o["order_no"] == order_no for o in self._get_orders()):
-                messagebox.showwarning("單號重複", f"單號 {order_no} 已在清單中")
-                self.order_no_var.set("")
-                self.order_no_entry.focus_set()
-                return None
+        error = self._check_order_no(order_no)
+        if error:
+            messagebox.showwarning(*error)
+            self.order_no_entry.select_range(0, tk.END)  # 重新掃描會直接蓋掉
+            self.order_no_entry.focus_set()
+            return None
         
         copies = self._parse_copies(self.copies_spinbox.get())
         if copies is None:
@@ -480,17 +503,19 @@ class MedicalCardApp:
             self.copies_spinbox.focus_set()
             return None
         
-        return order_no, self.tube_var.get(), copies
+        return order_no, self.tube_var.get(), self.note_combo.value(), copies
 
     def _reset_input_row(self):
-        """清空單號、張數恢復預設，準備掃描下一張"""
+        """清空單號與備註、張數恢復預設，準備掃描下一張"""
         self.order_no_var.set("")
+        self.note_combo.set("")  # 備註不沿用到下一管，避免印錯
         self.copies_var.set(self.default_copies)
         self.order_no_entry.focus_set()
 
     def add_order(self, allow_blank_order=True):
         """將輸入列加入清單（單號可空白，只印病人基本資料與採檢管）"""
-        self._close_order_editor()
+        if not self.order_tree.commit_edit():
+            return
         # 在單號欄按 Enter 但沒有內容時不加入，避免誤加空白列
         if not allow_blank_order and not self.order_no_var.get().strip():
             self.order_no_entry.focus_set()
@@ -499,8 +524,8 @@ class MedicalCardApp:
         row = self._read_input_row()
         if row is None:
             return
-        order_no, tube, copies = row
-        item_id = self.order_tree.insert('', 'end', values=(order_no, tube, copies))
+        order_no, tube, note, copies = row
+        item_id = self.order_tree.insert('', 'end', values=(order_no, tube, note, copies))
         self.order_tree.see(item_id)
         logger.info(f"加入單號: {order_no or '（無單號）'}, 採檢管: {tube}, 張數: {copies}")
         
@@ -524,6 +549,7 @@ class MedicalCardApp:
         self._close_order_editor()
         self.order_tree.delete(*self.order_tree.get_children())
         self.order_no_var.set("")
+        self.note_combo.set("")
         self.tube_var.set(NO_TUBE)
         self.copies_var.set(self.default_copies)
         self._on_orders_changed()
@@ -583,7 +609,7 @@ class MedicalCardApp:
         tree_frame.pack(fill='both', expand=True)
         columns = ('序號', '單號', '採檢管', '病歷號', '身分證字號', '姓名', '生日', '列印時間', '備註', '列印張數')
         tree = ttk.Treeview(tree_frame, columns=columns, show='headings', selectmode=selectmode)
-        widths = (50, 120, 120, 80, 110, 80, 90, 150, 90, 70)
+        widths = (50, 115, 115, 75, 105, 80, 85, 145, 150, 70)
         for col, width in zip(columns, widths):
             tree.heading(col, text=col, anchor='w')
             tree.column(col, width=width, anchor='w')
@@ -673,7 +699,6 @@ class MedicalCardApp:
             self.patient_name_var.set(processed_data["name"])
             self.patient_dob_var.set(processed_data["dob"])
             self.patient_sex_var.set(processed_data.get("sex", ""))
-            self.patient_note_var.set("")  # 讀卡後備註欄位清空，供使用者輸入
             
             # 讀卡成功後，將姓名、性別和生日欄位改為可編輯狀態（供核對和修改）
             self.name_entry.configure(state='normal')
@@ -848,13 +873,6 @@ class MedicalCardApp:
         # 按鈕恢復後才顯示訊息，視窗沒被注意到時仍可重新讀卡
         messagebox.showerror("無法讀取健保卡", error_msg, parent=self.root)
 
-    def _on_note_change(self, *args):
-        """當備註欄位變更時，限制字數"""
-        current_text = self.patient_note_var.get()
-        if len(current_text) > 10:
-            # 截斷到10字
-            self.patient_note_var.set(current_text[:10])
-
     def _on_data_change(self, *args):
         """當手動輸入的資料變更時"""
         if self.mode_var.get() == "manual":
@@ -871,7 +889,6 @@ class MedicalCardApp:
                     "name": name_value,
                     "sex": self.patient_sex_var.get().strip(),
                     "dob": dob_value,
-                    "note": self.patient_note_var.get().strip(),
                     "read_time": datetime.datetime.now().strftime("%Y/%m/%d %H:%M:%S")
                 }
             else:
@@ -882,11 +899,12 @@ class MedicalCardApp:
             if self.current_patient_data:
                 self.current_patient_data["chart_no"] = self.patient_chart_no_var.get().strip()
                 self.current_patient_data["sex"] = self.patient_sex_var.get().strip()
-                self.current_patient_data["note"] = self.patient_note_var.get().strip()
 
     def print_labels(self):
         """列印清單中所有單號的標籤（每筆依其張數列印）"""
-        self._close_order_editor()
+        # 先儲存清單中正在修改的內容，不正確時不列印
+        if not self.order_tree.commit_edit():
+            return
         
         # 驗證病人資料
         if not self.current_patient_data:
@@ -903,12 +921,11 @@ class MedicalCardApp:
             row = self._read_input_row()
             if row is None:
                 return
-            order_no, tube, copies = row
-            orders = [{"item_id": None, "order_no": order_no, "tube": tube, "copies": copies}]
+            order_no, tube, note, copies = row
+            orders = [{"item_id": None, "order_no": order_no, "tube": tube, "note": note, "copies": copies}]
 
-        # 準備列印資料，包含當前的備註和病歷號內容
+        # 準備列印資料，包含當前的病歷號內容
         patient_print_data = self.current_patient_data.copy()
-        patient_print_data["note"] = self.patient_note_var.get().strip()
         patient_print_data["chart_no"] = self.patient_chart_no_var.get().strip()
         patient_print_data["sex"] = self.patient_sex_var.get().strip()
 
@@ -934,6 +951,7 @@ class MedicalCardApp:
                 print_data = patient_print_data.copy()
                 print_data["order_no"] = order["order_no"]
                 print_data["tube"] = "" if order["tube"] == NO_TUBE else order["tube"]
+                print_data["note"] = order["note"]  # 這一管的備註
                 
                 sent = order["copies"]
                 try:
@@ -947,7 +965,8 @@ class MedicalCardApp:
                 remaining = order["copies"] - sent
                 if order["item_id"] is not None:
                     if remaining:
-                        self.order_tree.item(order["item_id"], values=(order["order_no"], order["tube"], remaining))
+                        self.order_tree.item(order["item_id"], values=(
+                            order["order_no"], order["tube"], order["note"], remaining))
                     else:
                         self.order_tree.delete(order["item_id"])
                 elif remaining:
@@ -1011,6 +1030,8 @@ class MedicalCardApp:
         detail = print_data['order_no'] or "（無單號）"
         if print_data['tube']:
             detail += f"　{print_data['tube']}"
+        if print_data['note']:
+            detail += f"　{print_data['note']}"
         tk.Label(body, text=detail, bg=bg, fg=COLORS['muted'], font=(f, 11), anchor='w').pack(fill='x', pady=(2, 14))
         
         row = tk.Frame(body, bg=bg)
@@ -1148,8 +1169,6 @@ class MedicalCardApp:
         self.name_entry.configure(state=state)
         self.sex_entry.configure(state=state)
         self.dob_entry.configure(state=state)
-        # 備註欄位在兩種模式下都可以輸入
-        self.note_entry.configure(state='normal')
 
     def _clear_data_without_confirm(self):
         """直接清除病人資料，不顯示確認對話框"""
@@ -1159,7 +1178,6 @@ class MedicalCardApp:
         self.patient_name_var.set("")
         self.patient_dob_var.set("")
         self.patient_sex_var.set("")
-        self.patient_note_var.set("")
         self.clear_orders()
         logger.info("清除病人資料")
 
@@ -1815,7 +1833,6 @@ class MedicalCardApp:
                 self.patient_id_var.set(processed_data["id"])
                 self.patient_name_var.set(processed_data["name"])
                 self.patient_dob_var.set(processed_data["dob"])
-                self.patient_note_var.set("")  # 手工模式備註欄位清空，供使用者輸入
                 
                 # 更新狀態
                 self.status_text.set("手動輸入完成！請確認資料並掃描檢驗單條碼")

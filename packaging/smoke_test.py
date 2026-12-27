@@ -294,8 +294,8 @@ if target:
     app.card_reader.pcsc = no_pcsc
     read(0)  # 要有病人資料才能列印
     assert not dialogs and app.current_patient_data, dialogs
-    app.order_tree.insert("", "end", values=("DLO1234567", "04黃頭管(SST)", 2))
-    app.order_tree.insert("", "end", values=("DLO7654321", "07紫頭管3mL", 1))
+    app.order_tree.insert("", "end", values=("DLO1234567", "04黃頭管(SST)", "冰浴", 2))
+    app.order_tree.insert("", "end", values=("DLO7654321", "07紫頭管3mL", "", 1))
     count = len(records())
     control_printer("FakeZebra", win32print.PRINTER_CONTROL_PAUSE)
     dialogs.clear()

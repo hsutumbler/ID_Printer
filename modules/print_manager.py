@@ -389,7 +389,7 @@ class PrintManager:
             姓名  性別  病歷號（放大粗體）
             身分證字號  生日
             採檢管
-            備註（固定在最下方一列）
+            管子備註（放大粗體，固定在最下方一列）
         """
         def clean(value):
             value = (value or '').strip()
@@ -415,7 +415,7 @@ class PrintManager:
             'name_line': "   ".join(p for p in name_parts if p),
             'id_line': "    ".join(p for p in [patient_id, dob] if p),
             'tube_line': clean(patient_data.get('tube')),
-            # 備註固定印在標籤最下方一列，沒填就留白
+            # 這一管的備註（如冰浴、37度）固定印在標籤最下方一列，沒填就留白
             'note_line': note,
         }
 
@@ -475,8 +475,8 @@ class PrintManager:
             # 4~5. 身分證字號 生日、採檢管
             draw_line(content['id_line'], 21.4 * mm, regular_font, 9)
             draw_line(content['tube_line'], 25.9 * mm, regular_font, 9)
-            # 6. 備註（固定在最下方一列）
-            draw_line(content['note_line'], 30.4 * mm, regular_font, 9)
+            # 6. 管子備註（放大粗體，固定在最下方一列；10 個中文字剛好一列）
+            draw_line(content['note_line'], 31.2 * mm, bold_font, 12)
 
             c.showPage()
             c.save()
@@ -541,8 +541,8 @@ class PrintManager:
                 ("LBLNAME", content['name_line'], 104, 34, True, False),
                 ("LBLID", content['id_line'], 150, 25, False, False),
                 ("LBLTUBE", content['tube_line'], 186, 25, False, False),
-                # 備註固定在最下方一列（沒填就留白）
-                ("LBLNOTE", content['note_line'], 222, 25, False, False),
+                # 管子備註固定在最下方一列（沒填就留白），用和姓名一樣大的粗體字
+                ("LBLNOTE", content['note_line'], 218, 34, True, False),
             ]
             
             for item_name, text, y_pos, font_size, bold, center in text_lines:
